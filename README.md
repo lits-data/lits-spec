@@ -80,17 +80,19 @@ Information about data type, scaling and time stamp resolution are stored in the
 
 `device-id/Bat_V.lits`
 
-### Header
-
-#### Magic bytes (bytes 0-3 as hex)
+### Magic bytes
 
     4c 69 54 53 = LiTS
 
-#### File format version (byte 4)
+The magic bytes are only used for files and not if the LiTS data is wrapped in the payload of other protocols where the payload format is determined by other means.
+
+### Header
+
+#### Format version (byte 0)
 
     01
 
-#### Time unit and resolution (byte 5)
+#### Time unit and resolution (byte 1)
 
 Seconds
 
@@ -105,7 +107,7 @@ Others
     u: unit: 000 = min, 001 = h,  010 = d,  011 = wk, 100 = m,  101 = y
     e: zig-zag encoded int containing exponent of base 10
 
-#### Value format and resolution (byte 6)
+#### Value format and resolution (byte 2)
 
 Integers
 
