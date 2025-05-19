@@ -20,7 +20,7 @@ This specification describes a time-series data storage format that can be imple
 
 The time-series data is divided into individual blocks. Each block has its own header describing the data format. If stored in a file, each block has an own checksum, allowing to restore partial data from a corrupted file if some of the blocks are invalid.
 
-The block size can be chosen during compression of the data depending on available memory, latency and reliability requirements. A block size of around 1 KiB seems feasible for many use cases. Larger block sizes increase the overall compression, whereas smaller block size allows to recover more data from corrupted files. If LiTS data is directly sent over a network connection, one block should ideally fit into one message (e.g. an MQTT frame). For live data with slow sampling rate it may be preferable to use smaller block sizes so that it does not take too long to fill up and send out one block of data.
+The block size can be chosen during compression of the data depending on available memory, latency and reliability requirements. A block size of around 1 KiB seems feasible for many use cases. Larger block sizes increase the overall compression, whereas smaller block size allows to recover more data from corrupted files. If LiTS data is directly sent over a network connection, one block should ideally fit into one message (e.g. a single CoAP packet). For live data with slow sampling rate it may be preferable to use smaller block sizes so that it does not take too long to fill up and send out one block of data.
 
 ### Block header
 
@@ -35,7 +35,7 @@ The block header consists of two bytes:
 
 The  version of this specification is 1 (encoded as 0b001).
 
-#### Time format (TimeFmt and A bit)
+#### Time format (TimeUnit and A bit)
 
 The unit of the timestamps is encoded in a 5-bit unsigned integer value:
 
@@ -116,14 +116,14 @@ In this case we don't need to store the value, but only the changed delta-of-del
 
 ### 4. Both changed
 
-This scenario allows only little compression.
+This scenario allows only little compression. The delta-of-delta timestamp is followed by the value.
 
-Integers are stored similar to above, but with a full byte available for the first part of the varint.
+Integers are stored same as above:
 
     011ttttt 1xxxxxxx xxxxxxxx
     t: zig-zag varint containing delta-of-delta for timestamp
 
-Also floats are stored similar to the method described above.
+Also floats are stored same as above:
 
     011ttttt 1yyyzzzz xxxxxxxx
     see above
@@ -132,7 +132,7 @@ Also floats are stored similar to the method described above.
 
 The file name should end with `.lits` and contain the name of the time series, e.g. `node-id/BatVoltage_V.lits`.
 
-A file may contain multiple blocks of data. Information about data type, scaling and time stamp resolution are stored in the block headers as described above. Each block ends with a byte `0x00` followed by a IEEE CRC-32 checksum of the block data incl. the block header, but without the ending zero-byte.
+A file may contain multiple blocks of data. Information about data type, scaling and timestamp resolution are stored in the block headers as described above. Each block ends with a byte `0x00` followed by an IEEE CRC-32 checksum of the block data incl. the block header, but without the ending zero-byte.
 
 ### Magic bytes
 
@@ -143,6 +143,8 @@ The magic bytes are only used for files and not if the LiTS data is wrapped in t
 ## Encoder rules
 
 If a value with the same timestamp is received more than once, only the first value is kept and following values are discarded. (Rationale: Easier implementation than keeping the last one)
+
+Timestamps must be steadily increasing.
 
 # References
 
