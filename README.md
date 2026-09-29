@@ -35,11 +35,8 @@ The block header consists of four fixed bytes, followed by the start timestamp o
 
     StartTime: start timestamp of the block (see below)
 
-    A: Absolute time (if set, see below for timezone)
-    TimeZone: UTC offset
-     - Bit 6 (1 bit): Sign (0 = minus, 1 = plus)
-     - Bits 2–5 (4 bits): Hour component (0 to 14 fits perfectly inside 4 bits, max 15)
-     - Bits 0–1 (2 bits): Minute component (00 = :00, 01 = :15, 10 = :30, 11 = :45)
+    A: Absolute time
+    TimeZone: local UTC offset (see below)
     R: Reserved
 
     Flags: extend header e.g. with time series name and unit (if not stored in filename) or device ID
@@ -65,9 +62,39 @@ The unit of the timestamps is encoded in a 5-bit unsigned integer value:
     0x1E: month
     0x1F: year
 
+The units from seconds up to hours have a fixed duration (1 min = 60 s, 1 hour = 3600 s). Absolute timestamps in these units are counted in UTC, the local time can be derived using the `TimeZone` field.
+
+Days, weeks, months and years are *calendar units* which don't have a fixed duration (e.g. due to leap years or days with 23 or 25 hours at daylight saving time changes). Absolute timestamps in calendar units are the index of the calendar period in local time since the epoch:
+
+    day:   number of days since 1970-01-01 (local date)
+    week:  number of weeks since Monday 1969-12-29 (ISO weeks, starting on Monday),
+           i.e. week = floor((day + 3) / 7)
+    month: (year - 1970) * 12 + (month - 1), e.g. 0 = January 1970
+    year:  year - 1970, e.g. 56 = 2026
+
+A timestamp in a calendar unit identifies the entire period, e.g. a value with a month timestamp is typically an aggregate for the entire month, like the electricity consumption per month. Even though the periods have different durations, the index increases by exactly 1 per period, so regularly aggregated data can be run-length encoded very efficiently.
+
+For relative time (`A` not set), the calendar units simply count periods since the beginning of the measurement.
+
 The `StartTime` field contains the start timestamp of the block in above unit, stored as an unsigned varint (standard ProtoBuf encoding with bit 7 as continuation bit). If the bit `A` (for absolute) is set, `StartTime` is an absolute value counted from the Unix epoch (1 January 1970, 00:00 UTC). Otherwise it is a relative value counted from the beginning of the measurement (e.g. `0` for the first block of a measurement).
 
 The timestamps of the samples within the block are always stored relative to `StartTime`, i.e. the actual timestamp of a sample is `StartTime + t[k]`. Encoders should use the timestamp of the first sample of the block as `StartTime`, so that the stored relative timestamps start at 0. Knowing the start of each block from its header also allows to find the blocks of a certain time range without decoding the data.
+
+#### Time zone (TimeZone)
+
+The 7-bit `TimeZone` field contains the local UTC offset at the location where the data was recorded:
+
+    Bit 6 (1 bit):     Sign (0 = minus, 1 = plus)
+    Bits 2–5 (4 bits): Hour component (0 to 15)
+    Bits 0–1 (2 bits): Minute component (00 = :00, 01 = :15, 10 = :30, 11 = :45)
+
+This covers all offsets in use (currently -12:00 to +14:00, including offsets like +05:45 or +12:45).
+
+The value `-00:00` (`0x00`) means that the local time is unknown, similar to [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-4.3). The value `+00:00` (`0x40`) means that the local time is UTC. If `A` is not set, the field should be `-00:00`.
+
+For units from seconds up to hours, the offset is metadata that allows to determine the local time of a sample. For calendar units, the offset defines the boundaries of the periods (e.g. a day starts at local midnight) and is needed to convert the period to UTC.
+
+A fixed offset can't describe daylight saving time (DST) changes. For units from seconds up to hours, the offset applies to the entire block and a new block has to be started if the local offset changes (see encoder rules). For calendar units, a single block typically spans DST changes (e.g. monthly data for a year). In this case, the field contains the offset valid at `StartTime` and decoders may use it as an approximation when converting to UTC. The period indices themselves are unaffected, as they are already counted in local time. An optional header extension with an IANA time zone name (e.g. `Europe/Berlin`) to describe the exact local calendar is planned.
 
 #### Value format and resolution
 
@@ -224,6 +251,8 @@ The magic bytes are only used for files and not if the LiTS data is wrapped in t
 If a value with the same timestamp is received more than once, only the first value is kept and following values are discarded. (Rationale: Easier implementation than keeping the last one)
 
 Timestamps must be steadily increasing.
+
+For absolute timestamps in units from seconds up to hours, a new block has to be started if the local UTC offset changes (e.g. at DST changes), so that the `TimeZone` field of each block is valid for all of its samples.
 
 # References
 
