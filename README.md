@@ -24,22 +24,27 @@ The block size can be chosen during compression of the data depending on availab
 
 ### Block header
 
-The block header consists of four fixed bytes, followed by the start timestamp of the block:
+The block header consists of four fixed bytes, followed by the start timestamp of the block and optional header extensions:
 
      7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    | Ver | TimeUnit|A|  TimeZone   |R|I| ValueFmt  | Flags         |
+    | Ver | TimeUnit|A|  TimeZone   |R|I| ValueFmt  | Flags       |E|
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     | StartTime (unsigned varint, 1 or more bytes) ...
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-
+    | Header extensions (only if E is set) ...
+    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-
 
-    StartTime: start timestamp of the block (see below)
-
+    Ver: Format version
+    TimeUnit: Unit of the timestamps
     A: Absolute time
-    TimeZone: local UTC offset (see below)
-    R: Reserved
-
-    Flags: extend header e.g. with time series name and unit (if not stored in filename) or device ID
+    TimeZone: Local UTC offset
+    R: Reserved (must be 0)
+    I: Scaled integer values
+    ValueFmt: Value format or base-10 exponent for scaled integers
+    Flags: Reserved (must be 0)
+    E: Header extensions follow
+    StartTime: Start timestamp of the block
 
 #### Format version (Ver)
 
@@ -100,16 +105,44 @@ A fixed offset can't describe daylight saving time (DST) changes. For units from
 
 The value format is specified with a 6-bit `ValueFmt` field and the bit `I`.
 
-If the bit `I` is set, the values are encoded using scaled integers and the `ValueFmt` contains the zigzag-encoded exponent of base 10 for the scaling factor.
+If the bit `I` is set, the values are encoded using scaled integers and the `ValueFmt` contains the zigzag-encoded exponent of base 10 for the scaling factor (range -32 to 31).
 
 As an example, `0x01` is the zigzag-encoded value for `-1`, so the scaling factor is `10^-1 = 0.1`. A temperature value of `23.1 °C` would be stored as `231`.
 
+The integer values are signed 64-bit integers. Deltas between values are calculated with two's complement wrap-around arithmetic (modulo 2^64), so that each delta fits into a signed 64-bit integer and the zig-zag encoded delta into an unsigned 64-bit integer (varint with at most 10 bytes).
+
 If the bit `I` is not set, other data types are used to store the value according to below list for `ValueFmt`:
 
-    0x0B: Boolean
-    0x0C: UTF-8 string
-    0x0D: double
-    0x0F: float
+    0x00: Boolean
+    0x01: UTF-8 string
+    0x02: float (IEEE 754 binary32)
+    0x03: double (IEEE 754 binary64)
+    0x04 - 0x3F: reserved
+
+#### Flags and header extensions
+
+The bits of the `Flags` byte indicate optional features. Except for bit `E`, all flags are reserved for future versions and must be 0. Future flags may change the encoding of the data, so decoders must reject blocks with unknown flags set.
+
+If the bit `E` is set, header extensions follow after the `StartTime` field. Header extensions contain metadata only and don't change the encoding of the data. Each extension is stored as a type-length-value (TLV) record:
+
+    tttttttt Cxxxxxxx [Cxxxxxxx ...] vvvvvvvv ...
+    t: extension type (1 byte)
+    x: unsigned varint containing the length of the value in bytes
+    v: value
+
+The list of extensions is terminated by a type byte `0x00` (without length and value). Decoders must skip extensions with unknown types, using the length field.
+
+The following extension types are defined (all values are UTF-8 strings without terminating zero byte):
+
+    0x00: end of extension list
+    0x01: name of the time series, e.g. "BatVoltage"
+    0x02: unit of the values, e.g. "V" or "°C"
+    0x03: device ID
+    0x04: IANA time zone name, e.g. "Europe/Berlin"
+    0x05 - 0x7F: reserved
+    0x80 - 0xFF: application-specific
+
+Each extension applies to the block it is contained in. To save space, encoders may omit extensions in subsequent blocks if the metadata is known by other means (e.g. stored in the first block of a file or in the file name).
 
 ### Data
 
@@ -129,7 +162,7 @@ The following varint fields are used:
 | `00Cnnnnn` | RLE count                        | 5                        | 1 to 31                       |
 | `010Ctttt` | time changed, value unchanged    | 4                        | -8 to 7 (zig-zag)             |
 | `011Ctttt` | time changed, value follows      | 4                        | -8 to 7 (zig-zag)             |
-| `1Cxxxxxx` | integer value delta              | 6                        | -32 to 31 (zig-zag)           |
+| `1Cxxxxxx` | integer or boolean value delta   | 6                        | -32 to 31 (zig-zag)           |
 | `10Cxxxxx` | string length                    | 5                        | 0 to 31                       |
 | `11Cxxxxx` | string reference                 | 5                        | 0 to 31                       |
 
@@ -179,12 +212,20 @@ Integer values are stored as the delta to the previous value.
 
 Delta-of-delta encoding is not used for values, because for noisy measurements it increases the magnitude of the stored numbers (the variance of the delta-of-delta of uncorrelated noise is three times the variance of the delta).
 
-Floating point variables are XOR'ed with previous value (same as in Gorilla paper, where the XOR is the floating-point equivalent of the delta) and afterwards only the non-zero bytes are stored according to below method.
+Boolean values are stored like integers with `false = 0` and `true = 1`. So a change from `false` to `true` is stored as delta `+1` (`0x82`) and a change from `true` to `false` as delta `-1` (`0x81`). Decoders must reject a block if a delta results in a value other than 0 or 1.
 
-    1yyyzzzz xxxxxxxx
+Floating point variables are XOR'ed with previous value (same as in Gorilla paper, where the XOR is the floating-point equivalent of the delta) and afterwards only the bytes between the leading and trailing zero bytes are stored according to below method.
+
+    1yyyzzzz xxxxxxxx ...
     y: number of leading 0-bytes after XOR
     z: number of trailing 0-bytes after XOR
-    x: XOR'ed payload data without 0-bytes
+    x: remaining bytes of the XOR'ed value
+
+For the XOR operation, the IEEE 754 bit pattern of the value is interpreted as an unsigned integer (32 bit for float, 64 bit for double). Leading zero bytes are the most significant bytes of this integer, trailing zero bytes the least significant bytes. The remaining bytes are stored in little-endian order (least significant byte first), independent of the byte order of the machine. The remaining bytes may contain zero bytes themselves, only leading and trailing zero bytes are omitted.
+
+Example: The XOR result `0x00123400` of two floats has 1 leading and 1 trailing zero byte, so it is stored as
+
+    10010001 00110100 00010010
 
 For UTF-8 strings the first byte(s) store the length of the string, followed by the actual string:
 
@@ -220,7 +261,7 @@ Also floats and strings are stored same as above, e.g.:
 
 ### Missing values (NaN)
 
-A sample may have a timestamp but no valid value, e.g. if a sensor could not be read. For integer values, the single byte `0x80` in place of a value marks the sample as missing ("NaN"). This byte would otherwise encode a delta of 0 without continuation, which is already covered by scenarios 1 and 3, so it is not needed for regular values.
+A sample may have a timestamp but no valid value, e.g. if a sensor could not be read. For integer and boolean values, the single byte `0x80` in place of a value marks the sample as missing ("NaN"). This byte would otherwise encode a delta of 0 without continuation, which is already covered by scenarios 1 and 3, so it is not needed for regular values.
 
     10000000
     time interval constant, value missing
@@ -232,13 +273,13 @@ A missing value does not change the stored previous value `v[k-1]`: the next val
 
 For strings, `0x80` is the empty string (length 0), which also serves as the missing value, i.e. an empty string and a missing string are considered the same. As the string state is reset to the empty string at the beginning of each block, a block starts in the missing state for strings.
 
-Floating point values use the native IEEE 754 NaN instead of the `0x80` marker. Encoders should always use the same (canonical quiet) NaN bit pattern, so that consecutive NaNs XOR to zero and can be run-length encoded.
+Floating point values use the native IEEE 754 NaN instead of the `0x80` marker. Encoders should always use the canonical quiet NaN bit pattern (`0x7FC00000` for float, `0x7FF8000000000000` for double), so that consecutive NaNs XOR to zero and can be run-length encoded.
 
 ## Storage in files
 
 The file name should end with `.lits` and contain the name of the time series, e.g. `node-id/BatVoltage_V.lits`.
 
-A file may contain multiple blocks of data. Information about data type, scaling and timestamp resolution are stored in the block headers as described above. Each block ends with a byte `0x00` followed by an IEEE CRC-32 checksum of the block data incl. the block header, but without the ending zero-byte.
+A file may contain multiple blocks of data. Information about data type, scaling and timestamp resolution are stored in the block headers as described above. Each block ends with a byte `0x00` followed by an IEEE CRC-32 checksum (as used in Ethernet, ZIP and PNG) of the block data incl. the block header, but without the ending zero-byte. The checksum is stored in little-endian byte order.
 
 ### Magic bytes
 
