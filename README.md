@@ -5,7 +5,7 @@ This specification describes a time-series data storage format that can be imple
 ### Assumptions
 
 - It is very probable that the time interval between data points is similar or even constant
-- Data points don't change with steep steps (delta-of-delta encoding suitable)
+- Values change only gradually, so the difference to the previous value is typically small (delta encoding suitable)
 - The timestamp is steadily increasing
 - Time series of integers can be compressed much more efficiently than float, so float variables should be stored as scaled integers if possible
 
@@ -24,12 +24,16 @@ The block size can be chosen during compression of the data depending on availab
 
 ### Block header
 
-The block header consists of four bytes:
+The block header consists of four fixed bytes, followed by the start timestamp of the block:
 
      7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     | Ver | TimeUnit|A|  TimeZone   |R|I| ValueFmt  | Flags         |
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+    | StartTime (unsigned varint, 1 or more bytes) ...
+    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-
+
+    StartTime: start timestamp of the block (see below)
 
     A: Absolute time (if set, see below for timezone)
     TimeZone: UTC offset
@@ -44,7 +48,7 @@ The block header consists of four bytes:
 
 The version of this specification is 1 (encoded as 0b001).
 
-#### Time format (TimeUnit and A bit)
+#### Time format (TimeUnit, A bit and StartTime)
 
 The unit of the timestamps is encoded in a 5-bit unsigned integer value:
 
@@ -61,7 +65,9 @@ The unit of the timestamps is encoded in a 5-bit unsigned integer value:
     0x1E: month
     0x1F: year
 
-If the timestamp is an absolute value starting from the Unix epoch (1 January 1970, 00:00 UTC), the bit `A` (for absolute) has to be set. Otherwise the time is considered a relative value, starting at the beginning of a measurement.
+The `StartTime` field contains the start timestamp of the block in above unit, stored as an unsigned varint (standard ProtoBuf encoding with bit 7 as continuation bit). If the bit `A` (for absolute) is set, `StartTime` is an absolute value counted from the Unix epoch (1 January 1970, 00:00 UTC). Otherwise it is a relative value counted from the beginning of the measurement (e.g. `0` for the first block of a measurement).
+
+The timestamps of the samples within the block are always stored relative to `StartTime`, i.e. the actual timestamp of a sample is `StartTime + t[k]`. Encoders should use the timestamp of the first sample of the block as `StartTime`, so that the stored relative timestamps start at 0. Knowing the start of each block from its header also allows to find the blocks of a certain time range without decoding the data.
 
 #### Value format and resolution
 
@@ -82,23 +88,71 @@ If the bit `I` is not set, other data types are used to store the value accordin
 
 Below sections describe the encoding of a new measurement for four different identified "scenarios".
 
-If a varint as mentioned below does not fit into the available bits, another byte is appended to continue the varint data. The varints are stored in the same order as in [ProtoBuf](https://protobuf.dev/programming-guides/encoding/).
+### Varint encoding
+
+Each encoded sample starts with a tag byte. The tag occupies the most significant bits of this byte, the remaining lower bits contain the beginning of a varint. The varints are stored in the same order as in [ProtoBuf](https://protobuf.dev/programming-guides/encoding/) (least significant group first):
+
+- In the tag byte, the most significant bit of the bits following the tag is the continuation bit `C`. The remaining lower bits contain the least significant bits of the varint.
+- If `C` is set, another byte follows. In all following bytes, bit 7 is the continuation bit and bits 0-6 contain the next 7 bits of the varint.
+
+The following varint fields are used:
+
+| Tag byte   | Meaning                          | Payload bits in tag byte | Range without additional byte |
+|------------|----------------------------------|--------------------------|-------------------------------|
+| `00Cnnnnn` | RLE count                        | 5                        | 1 to 31                       |
+| `010Ctttt` | time changed, value unchanged    | 4                        | -8 to 7 (zig-zag)             |
+| `011Ctttt` | time changed, value follows      | 4                        | -8 to 7 (zig-zag)             |
+| `1Cxxxxxx` | integer value delta              | 6                        | -32 to 31 (zig-zag)           |
+| `10Cxxxxx` | string length                    | 5                        | 0 to 31                       |
+| `11Cxxxxx` | string reference                 | 5                        | 0 to 31                       |
+
+The integer and string formats both start with bit 7 set. This is no conflict, as the value format is known from the header.
+
+Example: An integer delta of 32 is zig-zag encoded to 64 (`0b1_000000`). The lower 6 bits (`0`) are stored in the tag byte with the continuation bit set, the remaining bits (`1`) in the following byte:
+
+    11000000 00000001
+
+Varints must always be encoded with the minimum number of bytes (i.e. the last byte must not have all payload bits zero, except if the entire varint is a single byte). This guarantees that each value has exactly one encoding and that the special single-byte codes described below are unambiguous.
+
+### Encoding state and first sample
+
+Timestamps are stored with delta-of-delta encoding (as in the Gorilla paper [1]), values are stored as the difference (delta) to the previous value. Encoder and decoder therefore keep the following state:
+
+- previous relative timestamp `t[k-1]` (relative to `StartTime` from the header)
+- previous time interval `d[k-1] = t[k-1] - t[k-2]`
+- previous value `v[k-1]` (for floats: its bit pattern)
+
+A new sample `(t[k], v[k])` is encoded as
+
+    timestamp: dd[k] = (t[k] - t[k-1]) - d[k-1]
+    value:     delta[k] = v[k] - v[k-1]    (integers)
+               xor[k] = v[k] XOR v[k-1]    (floats)
+
+The time interval is considered *constant* if `dd[k] = 0` and the value is considered *unchanged* if `delta[k] = 0` (or `xor[k] = 0` for floats).
+
+At the beginning of each block, the complete state is set to zero (previous timestamp 0, previous interval 0, previous value 0 or all-zero bit pattern for floats, empty string for strings). Hence, no special encoding is needed for the first sample: its timestamp is stored as delta-of-delta vs. 0, i.e. the relative timestamp itself (normally 0, see `StartTime`), and its value is stored as delta vs. 0, i.e. the value itself. As the state is reset in every block, each block can be decoded independently of the others.
+
+Example for a series sampled every 10 s starting at the absolute time `1700000000`: the header contains `StartTime = 1700000000`, the relative timestamps are `0, 10, 20, 30, ...` and the stored delta-of-deltas are `0, 10, 0, 0, ...`.
 
 ### 1. Time interval constant and value(s) unchanged (least space-consuming)
 
-    00nnnnnn
+    00Cnnnnn
     n: unsigned varint specifying number of subsequent same samples
+
+The count is always at least 1, so the byte `0x00` never occurs as a tag and can be used as the end-of-block marker.
 
 RLE is used to store the number of same samples. This allows to store slowly changing values or simple boolean on/off states very efficiently. Even strings like the git commit hash of the used software can be stored as a time series, only consuming a few bytes for every "event" (change of firmware in this case).
 
 ### 2. Time interval constant, but value(s) changed (second-least space-consuming)
 
-Integer values are stored with delta-of-delta encoding (see Gorilla paper [1]).
+Integer values are stored as the delta to the previous value.
 
-    1xxxxxxx xxxxxxxx
-    x: zig-zag varint containing delta-of-delta for value
+    1Cxxxxxx [Cxxxxxxx ...]
+    x: zig-zag varint containing delta for value
 
-Floating point variables are XOR'ed with previous value (similar to Gorilla paper) and afterwards only the non-zero bytes are stored according to below method.
+Delta-of-delta encoding is not used for values, because for noisy measurements it increases the magnitude of the stored numbers (the variance of the delta-of-delta of uncorrelated noise is three times the variance of the delta).
+
+Floating point variables are XOR'ed with previous value (same as in Gorilla paper, where the XOR is the floating-point equivalent of the delta) and afterwards only the non-zero bytes are stored according to below method.
 
     1yyyzzzz xxxxxxxx
     y: number of leading 0-bytes after XOR
@@ -107,35 +161,51 @@ Floating point variables are XOR'ed with previous value (similar to Gorilla pape
 
 For UTF-8 strings the first byte(s) store the length of the string, followed by the actual string:
 
-    10xxxxxx ssssssss
-    x: unsigned varint containing length of the string
+    10Cxxxxx [Cxxxxxxx ...] ssssssss ...
+    x: unsigned varint containing length of the string in bytes
     s: actual bytes of the string
 
-Within one block of data, each string gets an increasing number (starting from 0) in the order of time of first appearance. Subsequent same strings can reference this number instead of the actual string to save space.
+Within one block of data, each non-empty string gets an increasing number (starting from 0) in the order of time of first appearance. Subsequent same strings can reference this number instead of the actual string to save space. The empty string is not added to this table, as it is already encoded in a single byte.
 
-    11xxxxxx
+    11Cxxxxx [Cxxxxxxx ...]
     x: unsigned varint containing above mentioned string number
 
 ### 3. Time interval changed, but value(s) the same
 
-In this case we don't need to store the value(s), but only the changed delta-of-delta timestamp.
+In this case we don't need to store the value(s), but only the delta-of-delta of the timestamp.
 
-    010ttttt
+    010Ctttt [Cttttttt ...]
     t: zig-zag varint containing delta-of-delta for timestamp
 
 ### 4. Both changed
 
-This scenario allows only little compression. The delta-of-delta timestamp is followed by the value.
+This scenario allows only little compression. The delta-of-delta of the timestamp is followed by the value.
 
 Integers are stored same as above:
 
-    011ttttt 1xxxxxxx xxxxxxxx
+    011Ctttt [Cttttttt ...] 1Cxxxxxx [Cxxxxxxx ...]
     t: zig-zag varint containing delta-of-delta for timestamp
 
-Also floats are stored same as above:
+Also floats and strings are stored same as above, e.g.:
 
-    011ttttt 1yyyzzzz xxxxxxxx
+    011Ctttt [Cttttttt ...] 1yyyzzzz xxxxxxxx ...
     see above
+
+### Missing values (NaN)
+
+A sample may have a timestamp but no valid value, e.g. if a sensor could not be read. For integer values, the single byte `0x80` in place of a value marks the sample as missing ("NaN"). This byte would otherwise encode a delta of 0 without continuation, which is already covered by scenarios 1 and 3, so it is not needed for regular values.
+
+    10000000
+    time interval constant, value missing
+
+    011Ctttt [Cttttttt ...] 10000000
+    t: zig-zag varint containing delta-of-delta for timestamp, value missing
+
+A missing value does not change the stored previous value `v[k-1]`: the next valid value is stored as delta to the last valid value. Scenarios 1 and 3 ("value unchanged") repeat the previous sample including its missing state, so a sensor outage of several samples only needs a few bytes, e.g. `0x80 0x05` for six consecutive missing samples at constant interval. The next valid value ends the missing state.
+
+For strings, `0x80` is the empty string (length 0), which also serves as the missing value, i.e. an empty string and a missing string are considered the same. As the string state is reset to the empty string at the beginning of each block, a block starts in the missing state for strings.
+
+Floating point values use the native IEEE 754 NaN instead of the `0x80` marker. Encoders should always use the same (canonical quiet) NaN bit pattern, so that consecutive NaNs XOR to zero and can be run-length encoded.
 
 ## Storage in files
 
