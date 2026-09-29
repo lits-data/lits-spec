@@ -24,16 +24,25 @@ The block size can be chosen during compression of the data depending on availab
 
 ### Block header
 
-The block header consists of two bytes:
+The block header consists of four bytes:
 
-     7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
-    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    | Ver | TimeUnit|A|I| ValFormat |
-    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+     7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
+    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+    | Ver | TimeUnit|A|  TimeZone   |R|I| ValueFmt  | Flags         |
+    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+    A: Absolute time (if set, see below for timezone)
+    TimeZone: UTC offset
+     - Bit 6 (1 bit): Sign (0 = minus, 1 = plus)
+     - Bits 2–5 (4 bits): Hour component (0 to 14 fits perfectly inside 4 bits, max 15)
+     - Bits 0–1 (2 bits): Minute component (00 = :00, 01 = :15, 10 = :30, 11 = :45)
+    R: Reserved
+
+    Flags: extend header e.g. with time series name and unit (if not stored in filename) or device ID
 
 #### Format version (Ver)
 
-The  version of this specification is 1 (encoded as 0b001).
+The version of this specification is 1 (encoded as 0b001).
 
 #### Time format (TimeUnit and A bit)
 
@@ -75,14 +84,14 @@ Below sections describe the encoding of a new measurement for four different ide
 
 If a varint as mentioned below does not fit into the available bits, another byte is appended to continue the varint data. The varints are stored in the same order as in [ProtoBuf](https://protobuf.dev/programming-guides/encoding/).
 
-### 1. Time interval constant and value unchanged (least space-consuming)
+### 1. Time interval constant and value(s) unchanged (least space-consuming)
 
     00nnnnnn
     n: unsigned varint specifying number of subsequent same samples
 
 RLE is used to store the number of same samples. This allows to store slowly changing values or simple boolean on/off states very efficiently. Even strings like the git commit hash of the used software can be stored as a time series, only consuming a few bytes for every "event" (change of firmware in this case).
 
-### 2. Time interval constant, but value changed (second-least space-consuming)
+### 2. Time interval constant, but value(s) changed (second-least space-consuming)
 
 Integer values are stored with delta-of-delta encoding (see Gorilla paper [1]).
 
@@ -107,9 +116,9 @@ Within one block of data, each string gets an increasing number (starting from 0
     11xxxxxx
     x: unsigned varint containing above mentioned string number
 
-### 3. Time interval changed, but value the same
+### 3. Time interval changed, but value(s) the same
 
-In this case we don't need to store the value, but only the changed delta-of-delta timestamp.
+In this case we don't need to store the value(s), but only the changed delta-of-delta timestamp.
 
     010ttttt
     t: zig-zag varint containing delta-of-delta for timestamp
