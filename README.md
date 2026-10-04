@@ -182,6 +182,13 @@ Each encoded sample starts with a tag byte. The tag occupies the most significan
 - In the tag byte, the most significant bit of the bits following the tag is the continuation bit `C`. The remaining lower bits contain the least significant bits of the varint.
 - If `C` is set, another byte follows. In all following bytes, bit 7 is the continuation bit and bits 0-6 contain the next 7 bits of the varint.
 
+Signed values are converted to unsigned values with zig-zag encoding (same as in ProtoBuf) before they are stored as a varint, so that values with a small magnitude need only a few bits, independent of their sign:
+
+    encoding: z = (n << 1) ^ (n >> 63)    (n: signed 64-bit, arithmetic shift)
+    decoding: n = (z >> 1) ^ -(z & 1)     (z: unsigned 64-bit)
+
+    0 → 0, -1 → 1, 1 → 2, -2 → 3, 2 → 4, ...
+
 The following varint fields are used:
 
 | Tag byte   | Meaning                          | Payload bits in tag byte | Range without additional byte |
