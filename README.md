@@ -6,7 +6,7 @@ This specification describes a time-series data storage format that can be imple
 
 - It is very probable that the time interval between data points is similar or even constant
 - Values change only gradually, so the difference to the previous value is typically small (delta encoding suitable)
-- The timestamp is steadily increasing
+- The timestamps are strictly increasing
 - Time series of integers can be compressed much more efficiently than float, so float variables should be stored as scaled integers if possible
 
 ### Concepts
@@ -156,6 +156,8 @@ The following ancillary extension types are defined (all values are UTF-8 string
     0x03: device ID
     0x04: IANA time zone name, e.g. "Europe/Berlin"
     0x05: channel names for vectors, e.g. "x,y,z"
+
+The unit is an arbitrary string. To simplify the exchange of data with other systems, it is recommended to use the unit names of the [SenML units registry](https://www.iana.org/assignments/senml/senml.xhtml#senml-units) (e.g. "V", "A", "Cel", "W" or "kWh") where possible.
 
 For vectors (see below), the name extension `0x01` contains the name of the entire time series (e.g. "Acceleration"). Additionally, the channels can optionally be named with the extension `0x05`, which contains the names of all channels in the order of the channels, separated by commas. Channel names must not contain commas. If the channel names are not specified, the channels are identified by their index (starting from 0). The unit applies to all channels.
 
@@ -409,7 +411,19 @@ A reader processes a file as follows:
 4. If the byte at the position of a tag is `0x00`, the data of the block is complete. The following 4 bytes contain the CRC.
 5. Check the CRC. The next byte is the first byte of the next block header (continue with step 2) or the end of the file.
 
+If a block is corrupted (i.e. the CRC check fails or the block can't be parsed), its data must be discarded. As the byte `0x00` may also occur within the payload of a sample, the end of a corrupted block and the start of the next block can't be found reliably by searching for `0x00`. Instead, the reader searches for the next valid block by checking each subsequent byte position as a candidate for a block header:
+
+1. Check whether the header is plausible (e.g. format version 1, no invalid or reserved `ValueFmt`, no unknown critical extensions).
+2. Parse the block from this position up to the `0x00` byte at a tag position and check the CRC.
+3. If the CRC is valid, continue reading the file normally after this block. Otherwise, continue with the next byte position.
+
+The probability that a wrong candidate passes the CRC check is negligible (about 2^-32). As blocks can be decoded independently, all valid blocks after the corrupted one can be recovered.
+
+If the byte at the position of a block header is `0xFF`, the reader has reached the end of the written data (e.g. erased flash memory). As the format versions 0 and 7 are reserved, a block header never starts with `0xFF`.
+
 If a file ends without the `0x00` byte and CRC of the last block (e.g. due to a power loss while writing), the last block is incomplete. Readers may decode the samples of this block, but must treat them as unverified.
+
+If LiTS data is stored directly in flash memory without a file system, the length of the written data is not known and an incomplete block is followed by erased bytes (`0xFF`). As `0xFF` is a valid tag, readers should ignore trailing `0xFF` bytes of an incomplete block before decoding it.
 
 ## Transmission over networks
 
@@ -421,7 +435,7 @@ The magic bytes are not used, as the payload format is determined by the protoco
 
 If a value with the same timestamp is received more than once, only the first value is kept and following values are discarded. (Rationale: Easier implementation than keeping the last one)
 
-Timestamps must be steadily increasing.
+Timestamps must be strictly increasing, i.e. each timestamp must be greater than the previous one. If the clock of the device goes backwards (e.g. after a time synchronization or a correction of the real-time clock), the encoder has to finish the current block and start a new one.
 
 For absolute timestamps in units from seconds up to hours, a new block has to be started if the local UTC offset changes (e.g. at DST changes), so that the `TimeZone` field of each block is valid for all of its samples.
 
