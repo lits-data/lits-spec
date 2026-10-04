@@ -178,15 +178,17 @@ The following varint fields are used:
 | `00Cnnnnn` | RLE count                        | 5                        | 1 to 31                       |
 | `010Ctttt` | time changed, value unchanged    | 4                        | -8 to 7 (zig-zag)             |
 | `011Ctttt` | time changed, value follows      | 4                        | -8 to 7 (zig-zag)             |
-| `1Cxxxxxx` | integer or boolean value delta   | 6                        | -32 to 31 (zig-zag)           |
+| `10Cxxxxx` | integer or boolean value delta   | 5                        | -16 to 15 (zig-zag)           |
 | `10Cxxxxx` | string length                    | 5                        | 0 to 31                       |
 | `11Cxxxxx` | string reference                 | 5                        | 0 to 31                       |
 
+In addition, the tag `11bbbbbb` is used for packed groups of integer or boolean values (see below), which contains a fixed 6-bit field instead of a varint.
+
 The integer and string formats both start with bit 7 set. This is no conflict, as the value format is known from the header.
 
-Example: An integer delta of 32 is zig-zag encoded to 64 (`0b1_000000`). The lower 6 bits (`0`) are stored in the tag byte with the continuation bit set, the remaining bits (`1`) in the following byte:
+Example: An integer delta of 32 is zig-zag encoded to 64 (`0b10_00000`). The lower 5 bits (`0`) are stored in the tag byte with the continuation bit set, the remaining bits (`2`) in the following byte:
 
-    11000000 00000001
+    10100000 00000010
 
 Varints must always be encoded with the minimum number of bytes (i.e. the last byte must not have all payload bits zero, except if the entire varint is a single byte). This guarantees that each value has exactly one encoding and that the special single-byte codes described below are unambiguous.
 
@@ -223,12 +225,36 @@ RLE is used to store the number of same samples. This allows to store slowly cha
 
 Integer values are stored as the delta to the previous value.
 
-    1Cxxxxxx [Cxxxxxxx ...]
+    10Cxxxxx [Cxxxxxxx ...]
     x: zig-zag varint containing delta for value
 
 Delta-of-delta encoding is not used for values, because for noisy measurements it increases the magnitude of the stored numbers (the variance of the delta-of-delta of uncorrelated noise is three times the variance of the delta).
 
+#### Packed groups of integers
+
+For noisy signals, most samples change, so each sample needs at least one byte with above encoding. To store such data more efficiently, the deltas of 8 subsequent samples can be bit-packed into a group, similar to the Sprintz algorithm [2]:
+
+    11bbbbbb pppppppp ...
+    b: bit width minus 1 (i.e. 1 to 64 bits per delta)
+    p: 8 zig-zag encoded deltas with b+1 bits each, i.e. b+1 bytes in total
+
+All 8 samples of a group are at constant time interval. The deltas are calculated in the same way as for single samples, i.e. each delta refers to the value of the previous sample (the last value before the group for the first delta, the previous sample within the group for the following deltas). After the group, the value of the 8th sample is the previous value for the next sample.
+
+The bit width is the number of bits needed for the largest zig-zag encoded delta of the group. The deltas are packed with the least significant bit first: the first delta occupies the lowest bits of the first byte, the following deltas are appended towards the higher bits and bytes.
+
+Example: The deltas `2, -1, 0, 3, -2, 1, -3, 2` are zig-zag encoded to `4, 1, 0, 6, 3, 2, 5, 4`. The largest value 6 needs 3 bits, so the group is stored in 1 + 3 bytes:
+
+    11000010 00001100 00111100 10010101
+
+Encoded individually, the same samples would need 8 bytes.
+
+Packed groups can't contain missing values. The encoder decides for each group whether packing or encoding the samples individually needs less space. Typically, packing is beneficial if most samples of the group change, whereas unchanged values are stored more efficiently with RLE. Packed groups are only used for integers and booleans.
+
+#### Booleans
+
 Boolean values are stored like integers with `false = 0` and `true = 1`. So a change from `false` to `true` is stored as delta `+1` (`0x82`) and a change from `true` to `false` as delta `-1` (`0x81`). Decoders must reject a block if a delta results in a value other than 0 or 1.
+
+#### Floating point values
 
 Floating point variables are XOR'ed with previous value (same as in Gorilla paper, where the XOR is the floating-point equivalent of the delta) and afterwards only the bytes between the leading and trailing zero bytes are stored according to below method.
 
@@ -242,6 +268,8 @@ For the XOR operation, the IEEE 754 bit pattern of the value is interpreted as a
 Example: The XOR result `0x00123400` of two floats has 1 leading and 1 trailing zero byte, so it is stored as
 
     10010001 00110100 00010010
+
+#### Strings
 
 For UTF-8 strings the first byte(s) store the length of the string, followed by the actual string:
 
@@ -267,8 +295,12 @@ This scenario allows only little compression. The delta-of-delta of the timestam
 
 Integers are stored same as above:
 
-    011Ctttt [Cttttttt ...] 1Cxxxxxx [Cxxxxxxx ...]
+    011Ctttt [Cttttttt ...] 10Cxxxxx [Cxxxxxxx ...]
     t: zig-zag varint containing delta-of-delta for timestamp
+
+A packed group may also follow the timestamp. In this case, the changed timestamp applies to the first sample of the group and the remaining 7 samples follow at the new constant interval:
+
+    011Ctttt [Cttttttt ...] 11bbbbbb pppppppp ...
 
 Also floats and strings are stored same as above, e.g.:
 
@@ -314,3 +346,5 @@ For absolute timestamps in units from seconds up to hours, a new block has to be
 # References
 
 [1] Gorilla: A Fast, Scalable, In-Memory Time Series Database, http://www.vldb.org/pvldb/vol8/p1816-teller.pdf
+
+[2] D. Blalock, S. Madden, J. Guttag: Sprintz: Time Series Compression for the Internet of Things, Proceedings of the ACM on Interactive, Mobile, Wearable and Ubiquitous Technologies, 2018, https://arxiv.org/abs/1808.02515
