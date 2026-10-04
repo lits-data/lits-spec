@@ -165,7 +165,9 @@ The following critical extension types are defined:
 
 All other types up to `0x7F` are reserved.
 
-Each extension applies to the block it is contained in. To save space, encoders may omit extensions in subsequent blocks if the metadata is known by other means (e.g. stored in the first block of a file or in the file name).
+Critical extensions are required to decode the data, so they must be contained in every block where they apply.
+
+Ancillary extensions contain metadata of the entire time series. To save space, encoders may store them only in the first block of a file or omit them entirely if the metadata is known by other means (e.g. from the file name or the CoAP resource). Encoders may repeat them in subsequent blocks, so that the metadata can still be recovered if the first block is corrupted. If an ancillary extension is contained in multiple blocks of the same time series, it must have the same value in all blocks.
 
 ### Data
 
@@ -362,17 +364,58 @@ Example for an accelerometer with 3 channels (x, y, z) at constant time interval
     01100010   x[3]: time interval changed by +1, ...
     10000100   ... delta +2
 
+### End of block
+
+The end of the data of a block is determined by the medium:
+
+- In files, the data is terminated by a byte `0x00` at the position of the next tag, followed by a checksum (see below).
+- If sent over a network, the data ends with the end of the message payload (see below).
+
+The byte `0x00` may occur within the payload of a sample (e.g. in the bytes of a float, a string or a packed group). It only marks the end of the block at the position of a tag, which never contains `0x00` otherwise.
+
+### Changes between blocks
+
+As every block contains a complete header, the following header fields may change from one block to the next one within the same time series:
+
+- `TimeUnit` (e.g. switching to a lower sampling rate)
+- `TimeZone` (e.g. at DST changes or if the time is synchronized and switches from relative to absolute time)
+- `ValueFmt` (e.g. a different scaling factor after a firmware update)
+
+The number of channels and the meaning of the values must be the same in all blocks of a time series.
+
 ## Storage in files
 
 The file name should end with `.lits` and contain the name of the time series, e.g. `node-id/BatVoltage_V.lits`.
 
-A file may contain multiple blocks of data. Information about data type, scaling and timestamp resolution are stored in the block headers as described above. Each block ends with a byte `0x00` followed by an IEEE CRC-32 checksum (as used in Ethernet, ZIP and PNG) of the block data incl. the block header, but without the ending zero-byte. The checksum is stored in little-endian byte order.
+A file contains the magic bytes, followed by one or more blocks of the same time series:
+
+    "LiTS" [header | data | 0x00 | CRC] [header | data | 0x00 | CRC] ...
+
+Each block ends with a byte `0x00` followed by an IEEE CRC-32 checksum (as used in Ethernet, ZIP and PNG) of the block data incl. the block header, but without the ending zero-byte. The checksum is stored in little-endian byte order.
 
 ### Magic bytes
 
     4c 69 54 53 = LiTS
 
 The magic bytes are only used for files and not if the LiTS data is wrapped in the payload of other protocols where the payload format is determined by other means.
+
+### Reading a file
+
+A reader processes a file as follows:
+
+1. Read and check the magic bytes. The first block header follows immediately.
+2. Read the block header: the three fixed bytes, `StartTime` and the header extensions (if `E` is set).
+3. Read the tags of the data one after the other and decode each tag together with its payload.
+4. If the byte at the position of a tag is `0x00`, the data of the block is complete. The following 4 bytes contain the CRC.
+5. Check the CRC. The next byte is the first byte of the next block header (continue with step 2) or the end of the file.
+
+If a file ends without the `0x00` byte and CRC of the last block (e.g. due to a power loss while writing), the last block is incomplete. Readers may decode the samples of this block, but must treat them as unverified.
+
+## Transmission over networks
+
+If LiTS data is sent over a network (e.g. as CoAP payload), each message contains exactly one complete block. The data of the block ends with the end of the payload, so neither the `0x00` byte nor the CRC are added. The integrity of the data is ensured by the network protocol.
+
+The magic bytes are not used, as the payload format is determined by the protocol (e.g. the CoAP content format).
 
 ## Encoder rules
 
@@ -381,6 +424,10 @@ If a value with the same timestamp is received more than once, only the first va
 Timestamps must be steadily increasing.
 
 For absolute timestamps in units from seconds up to hours, a new block has to be started if the local UTC offset changes (e.g. at DST changes), so that the `TimeZone` field of each block is valid for all of its samples.
+
+Before a block is finished, a pending RLE count must be written, so that the last unchanged samples are not lost.
+
+For vectors, a block must only be finished after a complete vector.
 
 # References
 
