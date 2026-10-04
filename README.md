@@ -81,6 +81,8 @@ For relative time (see `TimeZone`), the calendar units simply count periods sinc
 
 The `StartTime` field contains the start timestamp of the block in above unit, stored as an unsigned varint (standard ProtoBuf encoding with bit 7 as continuation bit). For absolute time, `StartTime` is counted from the Unix epoch (1 January 1970, 00:00 UTC). For relative time (see `TimeZone`), it is a value counted from the beginning of the measurement (e.g. `0` for the first block of a measurement).
 
+`StartTime` must fit into an unsigned 64-bit integer. Therefore, absolute time is only possible with time units of 1 ns or coarser (absolute timestamps in nanoseconds fit into 64 bits until the year 2554). Finer time units can be used with relative time.
+
 The timestamps of the samples within the block are always stored relative to `StartTime`, i.e. the actual timestamp of a sample is `StartTime + t[k]`. Encoders should use the timestamp of the first sample of the block as `StartTime`, so that the stored relative timestamps start at 0. Knowing the start of each block from its header also allows to find the blocks of a certain time range without decoding the data.
 
 #### Time zone (TimeZone)
@@ -200,7 +202,7 @@ The following varint fields are used:
 | `10Cxxxxx` | string length                    | 5                        | 0 to 31                       |
 | `11Cxxxxx` | string reference                 | 5                        | 0 to 31                       |
 
-In addition, the tag `11bbbbbb` is used for packed groups of integer or boolean values (see below), which contains a fixed 6-bit field instead of a varint.
+In addition, the tag `11bbbbbb` is used for packed groups of integer or boolean values (see below), which contains a fixed 6-bit field instead of a varint, and the byte `0xFF` marks missing integer or boolean values.
 
 The integer and string formats both start with bit 7 set. This is no conflict, as the value format is known from the header.
 
@@ -253,8 +255,10 @@ Delta-of-delta encoding is not used for values, because for noisy measurements i
 For noisy signals, most samples change, so each sample needs at least one byte with above encoding. To store such data more efficiently, the deltas of 8 subsequent samples can be bit-packed into a group, similar to the Sprintz algorithm [2]:
 
     11bbbbbb pppppppp ...
-    b: bit width minus 1 (i.e. 1 to 64 bits per delta)
+    b: bit width minus 1 (0 to 62, i.e. 1 to 63 bits per delta)
     p: 8 zig-zag encoded deltas with b+1 bits each, i.e. b+1 bytes in total
+
+The value `b = 63` (i.e. the byte `0xFF`) is not a packed group, but the missing value marker (see below). Deltas which need 64 bits after zig-zag encoding (i.e. deltas with a magnitude of at least 2^62) can't be stored in packed groups and have to be stored individually.
 
 All 8 samples of a group are at constant time interval. The deltas are calculated in the same way as for single samples, i.e. each delta refers to the value of the previous sample (the last value before the group for the first delta, the previous sample within the group for the following deltas). After the group, the value of the 8th sample is the previous value for the next sample.
 
@@ -283,6 +287,8 @@ Floating point variables are XOR'ed with previous value (same as in Gorilla pape
 
 For the XOR operation, the IEEE 754 bit pattern of the value is interpreted as an unsigned integer (32 bit for float, 64 bit for double). Leading zero bytes are the most significant bytes of this integer, trailing zero bytes the least significant bytes. The remaining bytes are stored in little-endian order (least significant byte first), independent of the byte order of the machine. The remaining bytes may contain zero bytes themselves, only leading and trailing zero bytes are omitted.
 
+At least one byte remains, as an XOR result of 0 (unchanged value) is stored with RLE instead. Therefore, the sum of leading and trailing zero bytes must be less than the size of the value (4 for float, 8 for double). Decoders must reject a block with a larger sum.
+
 Example: The XOR result `0x00123400` of two floats has 1 leading and 1 trailing zero byte, so it is stored as
 
     10010001 00110100 00010010
@@ -295,7 +301,7 @@ For UTF-8 strings the first byte(s) store the length of the string, followed by 
     x: unsigned varint containing length of the string in bytes
     s: actual bytes of the string
 
-Within one block of data, each non-empty string gets an increasing number (starting from 0) in the order of time of first appearance. Subsequent same strings can reference this number instead of the actual string to save space. The empty string is not added to this table, as it is already encoded in a single byte.
+Within one block of data, each non-empty string stored with its length and bytes gets an increasing number (starting from 0) in the order of appearance. Subsequent same strings can reference this number instead of the actual string to save space. Encoders should always reference strings which are already in this table instead of storing them again. The empty string is not added to this table, as it is already encoded in a single byte.
 
     11Cxxxxx [Cxxxxxxx ...]
     x: unsigned varint containing above mentioned string number
@@ -327,19 +333,29 @@ Also floats and strings are stored same as above, e.g.:
 
 ### Missing values (NaN)
 
-A sample may have a timestamp but no valid value, e.g. if a sensor could not be read. For integer and boolean values, the single byte `0x80` in place of a value marks the sample as missing ("NaN"). This byte would otherwise encode a delta of 0 without continuation, which is already covered by scenarios 1 and 3, so it is not needed for regular values.
+A sample may have a timestamp but no valid value, e.g. if a sensor could not be read. For integer and boolean values, the single byte `0xFF` in place of a value marks the sample as missing ("NaN").
 
-    10000000
+    11111111
     time interval constant, value missing
 
-    011Ctttt [Cttttttt ...] 10000000
+    011Ctttt [Cttttttt ...] 11111111
     t: zig-zag varint containing delta-of-delta for timestamp, value missing
 
-A missing value does not change the stored previous value `v[k-1]`: the next valid value is stored as delta to the last valid value. Scenarios 1 and 3 ("value unchanged") repeat the previous sample including its missing state, so a sensor outage of several samples only needs a few bytes, e.g. `0x80 0x05` for six consecutive missing samples at constant interval. The next valid value ends the missing state.
+A missing value does not change the stored previous value `v[k-1]`: the next valid value is stored as delta to the last valid value. Scenarios 1 and 3 ("value unchanged") repeat the previous sample including its missing state, so a sensor outage of several samples only needs a few bytes, e.g. `0xFF 0x05` for six consecutive missing samples at constant interval. The next valid value ends the missing state.
+
+If the next valid value is equal to the last valid value, it is stored with a delta of 0 (`0x80`). Example for the values `5, missing, missing, 5, 5` at constant interval:
+
+    10001010   value 5 (delta +5)
+    11111111   value missing
+    00000001   RLE 1: value still missing
+    10000000   value 5 again (delta 0 to the last valid value)
+    00000001   RLE 1: value unchanged
+
+For valid values, a delta of 0 is equivalent to an RLE count of 1. Encoders should use RLE in this case, but decoders must accept both.
 
 For strings, `0x80` is the empty string (length 0), which also serves as the missing value, i.e. an empty string and a missing string are considered the same. As the string state is reset to the empty string at the beginning of each block, a block starts in the missing state for strings.
 
-Floating point values use the native IEEE 754 NaN instead of the `0x80` marker. Encoders should always use the canonical quiet NaN bit pattern (`0x7FC00000` for float, `0x7FF8000000000000` for double), so that consecutive NaNs XOR to zero and can be run-length encoded.
+Floating point values use the native IEEE 754 NaN instead of the `0xFF` marker. Encoders should always use the canonical quiet NaN bit pattern (`0x7FC00000` for float, `0x7FF8000000000000` for double), so that consecutive NaNs XOR to zero and can be run-length encoded.
 
 ### Vectors
 
@@ -355,10 +371,10 @@ Each value is encoded with the same tags as for a single channel, with the follo
 
 - Each channel has its own previous value `v[k-1]` in the encoding state. A delta (or XOR for floats) always refers to the previous value of the same channel, not to the previous value in the stream. Within one block, all channels share the same string table.
 - The timestamp and the time interval exist only once for all channels. The tags with a changed timestamp (`010Ctttt` and `011Ctttt`) are only allowed for the first channel and apply to the entire vector.
-- All other tags refer to individual values, which are counted in the order of the stream. RLE (`00Cnnnnn`) counts the number of subsequent values in the stream which are unchanged, where each value is compared with the previous value of its own channel (same as for deltas). An RLE run may continue from one vector into the next one if the time interval is constant. The missing value marker `0x80` marks the value of a single channel as missing. A packed group contains 8 subsequent values of the stream, each with a delta to the previous value of its own channel, and may also span multiple vectors (at constant time interval).
+- All other tags refer to individual values, which are counted in the order of the stream. RLE (`00Cnnnnn`) counts the number of subsequent values in the stream which are unchanged, where each value is compared with the previous value of its own channel (same as for deltas). An RLE run may continue from one vector into the next one if the time interval is constant. A missing value (e.g. the marker `0xFF` for integers) only refers to the value of a single channel. A packed group contains 8 subsequent values of the stream, each with a delta to the previous value of its own channel, and may also span multiple vectors (at constant time interval).
 - A block always contains complete vectors.
 
-Example for an accelerometer with 3 channels (x, y, z) at constant time interval:
+Example for an accelerometer with 3 channels (x, y, z) in the middle of a block, where the previous vector was `x = 0, y = 0, z = 0` and the time interval is constant:
 
     vector 0:  x = 3, y = -1, z = 0
     vector 1:  x = 3, y = -1, z = 1
@@ -367,7 +383,7 @@ Example for an accelerometer with 3 channels (x, y, z) at constant time interval
 
     10000110   x[0]: delta +3
     10000001   y[0]: delta -1
-    00000011   RLE 3: z[0], x[1] and y[1] unchanged (z[0] compared with initial 0)
+    00000011   RLE 3: z[0], x[1] and y[1] unchanged
     10000010   z[1]: delta +1
     00000011   RLE 3: x[2], y[2] and z[2] unchanged
     01100010   x[3]: time interval changed by +1, ...
@@ -445,6 +461,8 @@ The magic bytes are not used, as the payload format is determined by the protoco
 If a value with the same timestamp is received more than once, only the first value is kept and following values are discarded. (Rationale: Easier implementation than keeping the last one)
 
 Timestamps must be strictly increasing, i.e. each timestamp must be greater than the previous one. If the clock of the device goes backwards (e.g. after a time synchronization or a correction of the real-time clock), the encoder has to finish the current block and start a new one.
+
+The timestamps relative to `StartTime` and the time intervals are signed 64-bit integers. If a timestamp is more than `2^63 - 1` after the `StartTime` of the current block, the encoder has to start a new block.
 
 For absolute timestamps in units from seconds up to hours, a new block has to be started if the local UTC offset changes (e.g. at DST changes), so that the `TimeZone` field of each block is valid for all of its samples.
 
