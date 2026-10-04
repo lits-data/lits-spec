@@ -149,12 +149,19 @@ Bit 7 of the type marks an extension as application-specific. These types are no
     0x80 - 0xBF: application-specific, ancillary
     0xC0 - 0xFF: application-specific, critical
 
-The following extension types are defined (all values are UTF-8 strings without terminating zero byte):
+The following ancillary extension types are defined (all values are UTF-8 strings without terminating zero byte):
 
     0x01: name of the time series, e.g. "BatVoltage"
     0x02: unit of the values, e.g. "V" or "°C"
     0x03: device ID
     0x04: IANA time zone name, e.g. "Europe/Berlin"
+    0x05: channel names for vectors, e.g. "x,y,z"
+
+For vectors (see below), the name extension `0x01` contains the name of the entire time series (e.g. "Acceleration"). Additionally, the channels can optionally be named with the extension `0x05`, which contains the names of all channels in the order of the channels, separated by commas. Channel names must not contain commas. If the channel names are not specified, the channels are identified by their index (starting from 0). The unit applies to all channels.
+
+The following critical extension types are defined:
+
+    0x40: number of channels for vectors (unsigned varint, at least 1)
 
 All other types up to `0x7F` are reserved.
 
@@ -198,7 +205,7 @@ Timestamps are stored with delta-of-delta encoding (as in the Gorilla paper [1])
 
 - previous relative timestamp `t[k-1]` (relative to `StartTime` from the header)
 - previous time interval `d[k-1] = t[k-1] - t[k-2]`
-- previous value `v[k-1]` (for floats: its bit pattern)
+- previous value `v[k-1]` (for floats: its bit pattern), one for each channel in case of vectors (see below)
 
 A new sample `(t[k], v[k])` is encoded as
 
@@ -322,6 +329,38 @@ A missing value does not change the stored previous value `v[k-1]`: the next val
 For strings, `0x80` is the empty string (length 0), which also serves as the missing value, i.e. an empty string and a missing string are considered the same. As the string state is reset to the empty string at the beginning of each block, a block starts in the missing state for strings.
 
 Floating point values use the native IEEE 754 NaN instead of the `0x80` marker. Encoders should always use the canonical quiet NaN bit pattern (`0x7FC00000` for float, `0x7FF8000000000000` for double), so that consecutive NaNs XOR to zero and can be run-length encoded.
+
+### Vectors
+
+Multiple values of similar data which are sampled at the same time (e.g. the 3 axes of an accelerometer or the cell voltages of a battery) can be stored as a vector in one block. All values of a vector share the same timestamp, so irregular timestamps have to be stored only once, and the metadata applies to all channels.
+
+The number of channels `N` is specified with the critical header extension `0x40`. Without this extension, a block contains a single channel (`N = 1`), as described in the previous sections. All channels have the same value format and scaling factor.
+
+The values of a vector are stored in the order of the channels, followed by the values of the next vector:
+
+    v0[0] v1[0] ... vN-1[0] v0[1] v1[1] ... vN-1[1] v0[2] ...
+
+Each value is encoded with the same tags as for a single channel, with the following rules:
+
+- Each channel has its own previous value `v[k-1]` in the encoding state. A delta (or XOR for floats) always refers to the previous value of the same channel, not to the previous value in the stream. Within one block, all channels share the same string table.
+- The timestamp and the time interval exist only once for all channels. The tags with a changed timestamp (`010Ctttt` and `011Ctttt`) are only allowed for the first channel and apply to the entire vector.
+- All other tags refer to individual values, which are counted in the order of the stream. RLE (`00Cnnnnn`) counts the number of subsequent values in the stream which are unchanged, where each value is compared with the previous value of its own channel (same as for deltas). An RLE run may continue from one vector into the next one if the time interval is constant. The missing value marker `0x80` marks the value of a single channel as missing. A packed group contains 8 subsequent values of the stream, each with a delta to the previous value of its own channel, and may also span multiple vectors (at constant time interval).
+- A block always contains complete vectors.
+
+Example for an accelerometer with 3 channels (x, y, z) at constant time interval:
+
+    vector 0:  x = 3, y = -1, z = 0
+    vector 1:  x = 3, y = -1, z = 1
+    vector 2:  x = 3, y = -1, z = 1
+    vector 3:  x = 5, ... (time interval changed by +1)
+
+    10000110   x[0]: delta +3
+    10000001   y[0]: delta -1
+    00000011   RLE 3: z[0], x[1] and y[1] unchanged (z[0] compared with initial 0)
+    10000010   z[1]: delta +1
+    00000011   RLE 3: x[2], y[2] and z[2] unchanged
+    01100010   x[3]: time interval changed by +1, ...
+    10000100   ... delta +2
 
 ## Storage in files
 
