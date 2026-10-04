@@ -361,6 +361,8 @@ Floating point values use the native IEEE 754 NaN instead of the `0xFF` marker. 
 
 Multiple values of similar data which are sampled at the same time (e.g. the 3 axes of an accelerometer or the cell voltages of a battery) can be stored as a vector in one block. All values of a vector share the same timestamp, so irregular timestamps have to be stored only once, and the metadata applies to all channels.
 
+All channels of a vector should describe the same quantity with the same unit and resolution. Unrelated quantities (e.g. temperature and humidity of the same sensor) should be stored as separate time series, as they share neither the value format nor the unit, and their values usually change independently of each other, which reduces the efficiency of run-length encoding in a vector.
+
 The number of channels `N` is specified with the critical header extension `0x40`. Without this extension, a block contains a single channel (`N = 1`), as described in the previous sections. All channels have the same value format and scaling factor.
 
 The values of a vector are stored in the order of the channels, followed by the values of the next vector:
