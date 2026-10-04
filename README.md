@@ -24,12 +24,12 @@ The block size can be chosen during compression of the data depending on availab
 
 ### Block header
 
-The block header consists of four fixed bytes, followed by the start timestamp of the block and optional header extensions:
+The block header consists of three fixed bytes, followed by the start timestamp of the block and optional header extensions:
 
-     7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
-    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    | Ver | TimeUnit|A|  TimeZone   |R|I| ValueFmt  | Flags       |E|
-    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+     7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
+    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+    | Ver | TimeUnit|E|  TimeZone   |   ValueFmt    |
+    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     | StartTime (unsigned varint, 1 or more bytes) ...
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-
     | Header extensions (only if E is set) ...
@@ -37,20 +37,18 @@ The block header consists of four fixed bytes, followed by the start timestamp o
 
     Ver: Format version
     TimeUnit: Unit of the timestamps
-    A: Absolute time
-    TimeZone: Local UTC offset
-    R: Reserved (must be 0)
-    I: Scaled integer values
-    ValueFmt: Value format or base-10 exponent for scaled integers
-    Flags: Reserved (must be 0)
     E: Header extensions follow
+    TimeZone: Local UTC offset, or relative time
+    ValueFmt: Value format, incl. scaling factor for integers
     StartTime: Start timestamp of the block
 
 #### Format version (Ver)
 
 The version of this specification is 1 (encoded as 0b001).
 
-#### Time format (TimeUnit, A bit and StartTime)
+The versions 0 and 7 are reserved and will not be used. This way, the first byte of a block is never `0x00` or `0xFF`, so that zero-initialized memory or erased flash can't be mistaken for a block.
+
+#### Time format (TimeUnit and StartTime)
 
 The unit of the timestamps is encoded in a 5-bit unsigned integer value:
 
@@ -79,68 +77,86 @@ Days, weeks, months and years are *calendar units* which don't have a fixed dura
 
 A timestamp in a calendar unit identifies the entire period, e.g. a value with a month timestamp is typically an aggregate for the entire month, like the electricity consumption per month. Even though the periods have different durations, the index increases by exactly 1 per period, so regularly aggregated data can be run-length encoded very efficiently.
 
-For relative time (`A` not set), the calendar units simply count periods since the beginning of the measurement.
+For relative time (see `TimeZone`), the calendar units simply count periods since the beginning of the measurement.
 
-The `StartTime` field contains the start timestamp of the block in above unit, stored as an unsigned varint (standard ProtoBuf encoding with bit 7 as continuation bit). If the bit `A` (for absolute) is set, `StartTime` is an absolute value counted from the Unix epoch (1 January 1970, 00:00 UTC). Otherwise it is a relative value counted from the beginning of the measurement (e.g. `0` for the first block of a measurement).
+The `StartTime` field contains the start timestamp of the block in above unit, stored as an unsigned varint (standard ProtoBuf encoding with bit 7 as continuation bit). For absolute time, `StartTime` is counted from the Unix epoch (1 January 1970, 00:00 UTC). For relative time (see `TimeZone`), it is a value counted from the beginning of the measurement (e.g. `0` for the first block of a measurement).
 
 The timestamps of the samples within the block are always stored relative to `StartTime`, i.e. the actual timestamp of a sample is `StartTime + t[k]`. Encoders should use the timestamp of the first sample of the block as `StartTime`, so that the stored relative timestamps start at 0. Knowing the start of each block from its header also allows to find the blocks of a certain time range without decoding the data.
 
 #### Time zone (TimeZone)
 
-The 7-bit `TimeZone` field contains the local UTC offset at the location where the data was recorded:
+The 7-bit `TimeZone` field specifies whether the timestamps are absolute or relative and, for absolute time, the local UTC offset at the location where the data was recorded. The field is a signed integer in two's complement (range -64 to 63) with the following meaning:
 
-    Bit 6 (1 bit):     Sign (0 = minus, 1 = plus)
-    Bits 2–5 (4 bits): Hour component (0 to 15)
-    Bits 0–1 (2 bits): Minute component (00 = :00, 01 = :15, 10 = :30, 11 = :45)
+    -64 (0b1000000): relative time (counted from the beginning of the measurement)
+    -63 (0b1000001): absolute time, local time unknown
+    -62 to 63:       absolute time, UTC offset in steps of 15 minutes
 
-This covers all offsets in use (currently -12:00 to +14:00, including offsets like +05:45 or +12:45).
+The UTC offset in minutes is `TimeZone * 15`, e.g. `0` for UTC, `4` for +01:00, `23` for +05:45 or `-20` for -05:00. This covers all offsets in use (currently -12:00 to +14:00).
 
-The value `-00:00` (`0x00`) means that the local time is unknown, similar to [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-4.3). The value `+00:00` (`0x40`) means that the local time is UTC. If `A` is not set, the field should be `-00:00`.
+The special value for unknown local time corresponds to the offset `-00:00` in [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-4.3). Note that UTC (`0`) is a regular offset, meaning that the local time is UTC.
 
 For units from seconds up to hours, the offset is metadata that allows to determine the local time of a sample. For calendar units, the offset defines the boundaries of the periods (e.g. a day starts at local midnight) and is needed to convert the period to UTC.
 
-A fixed offset can't describe daylight saving time (DST) changes. For units from seconds up to hours, the offset applies to the entire block and a new block has to be started if the local offset changes (see encoder rules). For calendar units, a single block typically spans DST changes (e.g. monthly data for a year). In this case, the field contains the offset valid at `StartTime` and decoders may use it as an approximation when converting to UTC. The period indices themselves are unaffected, as they are already counted in local time. An optional header extension with an IANA time zone name (e.g. `Europe/Berlin`) to describe the exact local calendar is planned.
+A fixed offset can't describe daylight saving time (DST) changes. For units from seconds up to hours, the offset applies to the entire block and a new block has to be started if the local offset changes (see encoder rules). For calendar units, a single block typically spans DST changes (e.g. monthly data for a year). In this case, the field contains the offset valid at `StartTime` and decoders may use it as an approximation when converting to UTC. The period indices themselves are unaffected, as they are already counted in local time. The exact local calendar can be described with the optional IANA time zone name header extension (e.g. `Europe/Berlin`).
 
 #### Value format and resolution
 
-The value format is specified with a 6-bit `ValueFmt` field and the bit `I`.
+The value format is specified by the `ValueFmt` byte. The most significant bits select between scaled integers with a base-2 or a base-10 exponent and other formats:
 
-If the bit `I` is set, the values are encoded using scaled integers and the `ValueFmt` contains the zigzag-encoded exponent of base 10 for the scaling factor (range -32 to 31).
+    1xxxxxxx: integer, x: base-2 exponent (7-bit two's complement, -64 to 63)
+    01xxxxxx: integer, x: base-10 exponent (6-bit two's complement, -32 to 31)
+    00xxxxxx: other formats, x: format according to below list
 
-As an example, `0x01` is the zigzag-encoded value for `-1`, so the scaling factor is `10^-1 = 0.1`. A temperature value of `23.1 °C` would be stored as `231`.
+For integers, the actual value is the stored integer multiplied by the scaling factor `2^x` or `10^x`.
+
+As an example, `0x7F` specifies a base-10 exponent of `-1`, so the scaling factor is `10^-1 = 0.1`. A temperature value of `23.1 °C` would be stored as `231`.
+
+The base-2 exponent allows to store values of sensors with a binary resolution without increasing the stored numbers. For example, the DS18B20 temperature sensor has a resolution of 1/16 °C, which can be stored with a base-2 exponent of `-4` (`0xFC`). With a base-10 exponent, a resolution of `10^-4` would be needed and each step would be stored as 625.
+
+Integers without scaling can be stored with either exponent 0 (`0x40` or `0x80`). Encoders should use `0x40`.
 
 The integer values are signed 64-bit integers. Deltas between values are calculated with two's complement wrap-around arithmetic (modulo 2^64), so that each delta fits into a signed 64-bit integer and the zig-zag encoded delta into an unsigned 64-bit integer (varint with at most 10 bytes).
 
-If the bit `I` is not set, other data types are used to store the value according to below list for `ValueFmt`:
+Other formats:
 
-    0x00: Boolean
-    0x01: UTF-8 string
-    0x02: float (IEEE 754 binary32)
-    0x03: double (IEEE 754 binary64)
-    0x04 - 0x3F: reserved
+    0x00: invalid
+    0x01: Boolean
+    0x02: UTF-8 string
+    0x03: float (IEEE 754 binary32)
+    0x04: double (IEEE 754 binary64)
+    0x05 - 0x3F: reserved
 
-#### Flags and header extensions
+The value `0x00` is invalid, so that a header from zero-initialized memory is rejected.
 
-The bits of the `Flags` byte indicate optional features. Except for bit `E`, all flags are reserved for future versions and must be 0. Future flags may change the encoding of the data, so decoders must reject blocks with unknown flags set.
+#### Header extensions
 
-If the bit `E` is set, header extensions follow after the `StartTime` field. Header extensions contain metadata only and don't change the encoding of the data. Each extension is stored as a type-length-value (TLV) record:
+If the bit `E` is set, header extensions follow after the `StartTime` field. Each extension is stored as a type-length-value (TLV) record:
 
     tttttttt Cxxxxxxx [Cxxxxxxx ...] vvvvvvvv ...
     t: extension type (1 byte)
     x: unsigned varint containing the length of the value in bytes
     v: value
 
-The list of extensions is terminated by a type byte `0x00` (without length and value). Decoders must skip extensions with unknown types, using the length field.
+The list of extensions is terminated by a type byte `0x00` (without length and value).
+
+Bit 6 of the type marks an extension as *critical*. Critical extensions may change the encoding or the interpretation of the data (e.g. an additional scaling factor). Decoders must reject a block if it contains an unknown critical extension. All other extensions are *ancillary*: they contain metadata only and decoders must skip them if the type is unknown, using the length field.
+
+Bit 7 of the type marks an extension as application-specific. These types are not defined by this specification.
+
+    0x00:        end of extension list
+    0x01 - 0x3F: ancillary
+    0x40 - 0x7F: critical
+    0x80 - 0xBF: application-specific, ancillary
+    0xC0 - 0xFF: application-specific, critical
 
 The following extension types are defined (all values are UTF-8 strings without terminating zero byte):
 
-    0x00: end of extension list
     0x01: name of the time series, e.g. "BatVoltage"
     0x02: unit of the values, e.g. "V" or "°C"
     0x03: device ID
     0x04: IANA time zone name, e.g. "Europe/Berlin"
-    0x05 - 0x7F: reserved
-    0x80 - 0xFF: application-specific
+
+All other types up to `0x7F` are reserved.
 
 Each extension applies to the block it is contained in. To save space, encoders may omit extensions in subsequent blocks if the metadata is known by other means (e.g. stored in the first block of a file or in the file name).
 
