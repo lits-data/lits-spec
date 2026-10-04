@@ -14,7 +14,7 @@ This specification describes a time-series data storage format that can be imple
 - Use [Run-length encoding (RLE)](https://en.wikipedia.org/wiki/Run-length_encoding) to consume almost no space for unchanged values
 - The format should be 8-bit aligned for easier computation
 - 0x00 is a break sign (used to end a block of data)
-- The data type of one time series is stored in the header or file name and does not change
+- The data type of a time series is stored in the header of each block, so each block can be decoded independently
 
 ## Specification
 
@@ -391,6 +391,8 @@ As every block contains a complete header, the following header fields may chang
 - `ValueFmt` (e.g. a different scaling factor after a firmware update)
 
 The number of channels and the meaning of the values must be the same in all blocks of a time series.
+
+Timestamps are strictly increasing within a block, but not necessarily across blocks. If the clock of the device goes backwards, a new block is started (see encoder rules) and its `StartTime` may be earlier than the last timestamp of the previous block. Readers must therefore not assume that the blocks of a time series are sorted by time or that their time ranges don't overlap.
 
 ## Storage in files
 
