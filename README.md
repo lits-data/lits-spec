@@ -28,7 +28,7 @@ The block header consists of three fixed bytes, followed by the start timestamp 
 
      7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    | Ver | TimeUnit|E|  TimeZone   |   ValueFmt    |
+    | Ver | TimeUnit|  TimeZone   |E|   ValueFmt    |
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
     | StartTime (unsigned varint, 1 or more bytes) ...
     +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-
@@ -37,8 +37,8 @@ The block header consists of three fixed bytes, followed by the start timestamp 
 
     Ver: Format version
     TimeUnit: Unit of the timestamps
-    E: Header extensions follow
     TimeZone: Local UTC offset, or relative time
+    E: Header extensions follow
     ValueFmt: Value format, incl. scaling factor for integers
     StartTime: Start timestamp of the block
 
