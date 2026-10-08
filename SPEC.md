@@ -93,6 +93,8 @@ Signed values are converted to unsigned values with zig-zag encoding (same as in
 
 Multi-byte values with a fixed size (the bytes of floating point values and the CRC) are stored in little-endian order (least significant byte first), independent of the byte order of the machine.
 
+> **Note:** Little-endian is used instead of the big-endian "network byte order" for consistency with the rest of the format, which always stores the least significant part first (varints and packed groups). Additionally, most microcontrollers and computers are little-endian, so the values can be copied from memory without conversion.
+
 ## Block header
 
 The block header consists of three fixed bytes, followed by the start timestamp of the block and optional header extensions:
@@ -174,7 +176,7 @@ The 7-bit `TimeZone` field specifies whether the timestamps are absolute or rela
 
 The UTC offset in minutes is `TimeZone * 15`, e.g. `0` for UTC, `4` for +01:00, `23` for +05:45 or `-20` for -05:00. This covers all offsets in use (currently -12:00 to +14:00).
 
-The special value for unknown local time corresponds to the offset `-00:00` in [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-4.3). Note that UTC (`0`) is a regular offset, meaning that the local time is UTC.
+The value -63 has the same meaning as the offset `-00:00` in [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-4.3): the timestamps are in UTC, but the local offset is unknown. The values -64 and -63 are not needed for regular offsets, as they would correspond to -16:00 and -15:45. Note that UTC (`0`) is a regular offset, meaning that the local time is UTC.
 
 For units from seconds up to hours, the offset is metadata that allows to determine the local time of a sample. For calendar units, the offset defines the boundaries of the periods (e.g. a day starts at local midnight) and is needed to convert the period to UTC.
 
@@ -209,7 +211,9 @@ As an example, `0x7F` specifies a base-10 exponent of `-1`, so the scaling facto
 
 Integers without scaling can be stored with either exponent 0 (`0x40` or `0x80`). Encoders SHOULD use `0x40`.
 
-The integer values are signed 64-bit integers. Deltas between values are calculated with two's complement wrap-around arithmetic (modulo 2^64), so that each delta fits into a signed 64-bit integer and the zig-zag encoded delta into an unsigned 64-bit integer (varint with at most 10 bytes).
+The integer values are signed 64-bit integers. The exact difference of two such values may need 65 bits, so deltas are calculated with two's complement wrap-around arithmetic (modulo 2^64): the encoder calculates `delta = v[k] - v[k-1]` and the decoder `v[k] = v[k-1] + delta`, both truncated to 64 bits. This way, each delta fits into a signed 64-bit integer, which is then zig-zag encoded into an unsigned 64-bit integer (varint with at most 10 bytes), and the decoder still restores the exact value.
+
+Example: For `v[k-1] = -2^63` and `v[k] = 2^63 - 1`, the exact difference `2^64 - 1` wraps around to the delta `-1` (zig-zag encoded `1`, stored in a single byte). The decoder calculates `-2^63 + (-1)`, which wraps around to `2^63 - 1`.
 
 > **Note:** The base-2 exponent allows to store values of sensors with a binary resolution without increasing the stored numbers. For example, the DS18B20 temperature sensor has a resolution of 1/16 °C, which can be stored with a base-2 exponent of `-4` (`0xFC`). With a base-10 exponent, a resolution of `10^-4` would be needed and each step would be stored as 625.
 
@@ -260,19 +264,19 @@ The following critical extension types are defined:
 
 | Type | Content |
 |------|---------|
-| `0x40` | number of channels for [vectors](#vectors) (unsigned varint, at least 1) |
+| `0x40` | number of channels for [vectors](#vectors) (unsigned varint, at least 2) |
 
 All other types up to `0x7F` are reserved.
 
-The value of the extension `0x40` MUST consist of exactly one varint. Decoders MUST reject a block with a channel count of 0 or with additional bytes in the value.
+The value of the extension `0x40` MUST consist of exactly one varint. A single channel is specified by omitting the extension, so that each block has only one encoding. Decoders MUST reject a block with a channel count of 0 or 1 or with additional bytes in the value.
 
-Critical extensions are required to decode the data, so they MUST be contained in every block where they apply.
+Critical extensions are required to decode the data, so they MUST be contained in every block where they apply. This keeps each block decodable on its own, e.g. if the blocks are sent as separate messages or if the first block of a file is corrupted.
 
 ## Sample encoding
 
 ### Encoding state
 
-Timestamps are stored with delta-of-delta encoding (as in the Gorilla paper [1]), values are stored as the difference (delta) to the previous value. Encoder and decoder therefore keep the following state:
+Timestamps are stored with delta-of-delta encoding (as in the Gorilla paper [1]). Integer values are stored as the difference (delta) to the previous value, floating point values as XOR with the previous value and strings either completely or as reference to a previous string. Encoder and decoder therefore keep the following state:
 
 - previous relative timestamp `t[k-1]` (relative to `StartTime` from the header)
 - previous time interval `d[k-1] = t[k-1] - t[k-2]`
@@ -472,7 +476,7 @@ Multiple values of similar data which are sampled at the same time (e.g. the 3 a
 
 All channels of a vector SHOULD describe the same quantity with the same unit and resolution. Unrelated quantities (e.g. temperature and humidity of the same sensor) SHOULD be stored as separate time series, as they share neither the value format nor the unit, and their values usually change independently of each other, which reduces the efficiency of run-length encoding in a vector.
 
-The number of channels `N` is specified with the [critical header extension](#critical-extensions) `0x40`. Without this extension, a block contains a single channel (`N = 1`), as described in the previous sections. All channels have the same value format and scaling factor.
+The number of channels `N` is specified with the [critical header extension](#critical-extensions) `0x40`. Without this extension, a block contains a single channel (`N = 1`), as described in the previous sections. The extension is only used for `N >= 2`. All channels have the same value format and scaling factor.
 
 The values of a vector are stored in the order of the channels, followed by the values of the next vector:
 
@@ -612,7 +616,7 @@ Decoders MUST reject a block with:
 - a format version other than 1 ([Format version](#format-version-ver))
 - an invalid or reserved `ValueFmt` ([Value format](#value-format-valuefmt))
 - an unknown critical extension ([Header extensions](#header-extensions))
-- a channel count of 0 or an invalid value of the channel count extension ([Critical extensions](#critical-extensions))
+- a channel count of 0 or 1 or an invalid value of the channel count extension ([Critical extensions](#critical-extensions))
 - a varint which does not fit into 64 bits or is not encoded with the minimum number of bytes ([Varint](#varint))
 - a time interval of 0 or less for any sample except the first one ([Encoding state](#encoding-state))
 - a byte after a timestamp tag `011Ctttt` which is not a value tag ([Timestamps](#interval-changed-value-follows))
@@ -645,26 +649,26 @@ A temperature series with a resolution of 0.1 °C, sampled every 10 minutes with
 
 The file contains a single block with the name of the time series as header extension (41 bytes in total, created by the reference implementation):
 
-    4c 69 54 53                        magic bytes "LiTS"
+    4c 69 54 53     magic bytes "LiTS"
 
-    20                                 Ver = 1, TimeUnit = 0x00 (seconds)
-    83                                 TimeZone = -63 (local time unknown), E = 1
-    7f                                 ValueFmt: integer, base-10 exponent -1
-    80 e2 cf aa 06                     StartTime = 1700000000 (varint)
+    20              Ver = 1, TimeUnit = 0x00 (seconds)
+    83              TimeZone = -63 (local time unknown), E = 1
+    7f              ValueFmt: integer, base-10 exponent -1
+    80 e2 cf aa 06  StartTime = 1700000000 (varint)
     01 0b 74 65 6d 70 65 72 61 74 75 72 65
-                                       extension 0x01 (name), 11 bytes: "temperature"
-    00                                 end of extension list
+                    extension 0x01 (name), 11 bytes: "temperature"
+    00              end of extension list
 
-    ae 0e                              t = 0:    value 231 (delta +231, zig-zag 462)
-    50 4b                              t = 600:  interval changed by +600 (zig-zag 1200), value unchanged
-    01                                 t = 1200: RLE 1, interval and value unchanged
-    84                                 t = 1800: value 233 (delta +2)
-    ff                                 t = 2400: value missing
-    81                                 t = 3000: value 232 (delta -1 to the last valid value 233)
-    58 25                              t = 3900: interval changed by +300 (zig-zag 600), value unchanged
+    ae 0e           t = 0:    value 231 (delta +231, zig-zag 462)
+    50 4b           t = 600:  interval changed by +600 (zig-zag 1200), value unchanged
+    01              t = 1200: RLE 1, interval and value unchanged
+    84              t = 1800: value 233 (delta +2)
+    ff              t = 2400: value missing
+    81              t = 3000: value 232 (delta -1 to the last valid value 233)
+    58 25           t = 3900: interval changed by +300 (zig-zag 600), value unchanged
 
-    00                                 end of block
-    72 27 c1 98                        CRC-32 0x98c12772 of the block (header and data)
+    00              end of block
+    72 27 c1 98     CRC-32 0x98c12772 of the block (header and data)
 
 The first sample has a relative timestamp of 0, which is equal to the initial state (`dd = 0`), so it is stored without a timestamp tag. Its value is stored as delta to the initial value 0. The second sample changes the interval from 0 to 600 s, which then stays constant until the last sample.
 
