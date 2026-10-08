@@ -1,0 +1,4 @@
+# Ruby dependencies for building the Internet-Draft (installed by the Makefile)
+source "https://rubygems.org"
+
+gem "kramdown-rfc"

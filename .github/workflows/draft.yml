@@ -1,0 +1,36 @@
+# Builds the Internet-Draft version of the specification (text and HTML)
+name: Internet-Draft
+
+on:
+  push:
+    paths:
+      - "draft/**"
+      - ".github/workflows/draft.yml"
+  pull_request:
+    paths:
+      - "draft/**"
+      - ".github/workflows/draft.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build draft
+        run: make -C draft
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: draft
+          path: |
+            build/draft/*.txt
+            build/draft/*.html
