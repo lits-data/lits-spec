@@ -74,7 +74,7 @@ If stored in a file, each block has its own checksum, allowing to restore partia
 
 Unsigned integers of variable size are stored as varints in the same way as in [ProtoBuf](https://protobuf.dev/programming-guides/encoding/): each byte contains 7 bits of the integer, least significant group first, and bit 7 is the continuation bit (set if another byte follows).
 
-Varints MUST always be encoded with the minimum number of bytes (i.e. the last byte MUST NOT have all payload bits zero, except if the entire varint is a single byte). This guarantees that each value has exactly one encoding and that the special single-byte codes described below are unambiguous.
+Varints MUST always be encoded with the minimum number of bytes (i.e. the last byte MUST NOT have all payload bits zero, except if the entire varint is a single byte). This guarantees that each value has exactly one encoding and that the special single-byte codes described below are unambiguous. Decoders MUST reject a block with a varint which is not encoded with the minimum number of bytes.
 
 All varints in this specification contain unsigned 64-bit integers, so a varint has at most 10 bytes. Decoders MUST reject a block with a varint that does not fit into 64 bits.
 
@@ -117,7 +117,7 @@ The block header consists of three fixed bytes, followed by the start timestamp 
 
 ### Format version (Ver)
 
-The version of this specification is 1 (encoded as `0b001`).
+The version of this specification is 1 (encoded as `0b001`). Decoders MUST reject a block with a different version.
 
 The versions 0 and 7 are reserved and will not be used. This way, the first byte of a block is never `0x00` or `0xFF`, so that zero-initialized memory or erased flash can't be mistaken for a block.
 
@@ -201,7 +201,7 @@ Other formats:
 | `0x04` | double (IEEE 754 binary64) |
 | `0x05` - `0x3F` | reserved |
 
-The value `0x00` is invalid, so that a header from zero-initialized memory is rejected.
+The value `0x00` is invalid, so that a header from zero-initialized memory is rejected. Decoders MUST reject a block with an invalid or reserved value format.
 
 For integers, the actual value is the stored integer multiplied by the scaling factor `2^x` or `10^x`.
 
@@ -264,6 +264,8 @@ The following critical extension types are defined:
 
 All other types up to `0x7F` are reserved.
 
+The value of the extension `0x40` MUST consist of exactly one varint. Decoders MUST reject a block with a channel count of 0 or with additional bytes in the value.
+
 Critical extensions are required to decode the data, so they MUST be contained in every block where they apply.
 
 ## Sample encoding
@@ -285,6 +287,8 @@ A new sample `(t[k], v[k])` is encoded as
 The time interval is considered *constant* if `dd[k] = 0` and the value is considered *unchanged* if `delta[k] = 0` (or `xor[k] = 0` for floats).
 
 Every sample updates `t[k-1]` and `d[k-1]` for the next one, regardless of how it is encoded. Samples without a timestamp tag (RLE counts, values and packed groups at constant interval) have `dd[k] = 0`, i.e. they follow at the interval of the previous sample. After a timestamp tag `010Ctttt` or `011Ctttt`, the changed interval therefore applies to all following samples until the next timestamp tag.
+
+As timestamps are strictly increasing within a block (see [Encoder requirements](#encoder-requirements)), the time interval `d[k]` of every sample except the first one of the block is greater than 0. Decoders MUST reject a block with an interval of 0 or less.
 
 At the beginning of each block, the complete state is set to zero (previous timestamp 0, previous interval 0, previous value 0 or all-zero bit pattern for floats, empty string for strings). Hence, no special encoding is needed for the first sample: its timestamp is stored as delta-of-delta vs. 0, i.e. the relative timestamp itself (normally 0, see [`StartTime`](#start-time-starttime)), and its value is stored as delta vs. 0, i.e. the value itself. As the state is reset in every block, each block can be decoded independently of the others.
 
@@ -334,7 +338,7 @@ Depending on whether the time interval is constant and the value unchanged, a sa
     00Cnnnnn
     n: unsigned varint specifying number of subsequent same samples
 
-The count is always at least 1, so the byte `0x00` never occurs as a tag and can be used as the [end-of-block marker](#end-of-block).
+The count is always at least 1, so the byte `0x00` never occurs as a tag and can be used as the [end-of-block marker](#end-of-block). An RLE count of 0 can't occur in a valid block: its minimal encoding is the end-of-block marker `0x00` and longer encodings (e.g. `0x20 0x00`) are rejected as non-minimal varints.
 
 RLE is used to store the number of same samples. This allows to store slowly changing values or simple boolean on/off states very efficiently. Even strings like the git commit hash of the used software can be stored as a time series, only consuming a few bytes for every "event" (change of firmware in this case).
 
@@ -361,7 +365,7 @@ or for floats:
 
     011Ctttt [Cttttttt ...] 1yyyzzzz xxxxxxxx ...
 
-A [packed group](#packed-groups) or a [missing value](#missing-values) MAY also follow the timestamp.
+A [packed group](#packed-groups) or a [missing value](#missing-values) MAY also follow the timestamp. Decoders MUST reject a block if the byte after the timestamp is not a value tag (i.e. bit 7 is not set).
 
 ### Integer values
 
@@ -434,6 +438,8 @@ Within one block of data, each non-empty string stored with its length and bytes
     11Cxxxxx [Cxxxxxxx ...]
     x: unsigned varint containing above mentioned string number
 
+Decoders MUST reject a block with a string which is not valid UTF-8 or with a reference to a number which is not yet contained in the string table.
+
 ### Missing values
 
 A sample may have a timestamp but no valid value, e.g. if a sensor could not be read. For integer and boolean values, the single byte `0xFF` in place of a value marks the sample as missing ("NaN").
@@ -475,9 +481,9 @@ The values of a vector are stored in the order of the channels, followed by the 
 Each value is encoded with the same tags as for a single channel, with the following rules:
 
 - Each channel has its own previous value `v[k-1]` in the encoding state. A delta (or XOR for floats) always refers to the previous value of the same channel, not to the previous value in the stream. Within one block, all channels share the same string table.
-- The timestamp and the time interval exist only once for all channels. The tags with a changed timestamp (`010Ctttt` and `011Ctttt`) are only allowed for the first channel and apply to the entire vector.
+- The timestamp and the time interval exist only once for all channels. The tags with a changed timestamp (`010Ctttt` and `011Ctttt`) are only allowed for the first channel and apply to the entire vector. Decoders MUST reject a block with a timestamp tag at the position of another channel.
 - All other tags refer to individual values, which are counted in the order of the stream. RLE (`00Cnnnnn`) counts the number of subsequent values in the stream which are unchanged, where each value is compared with the previous value of its own channel (same as for deltas). An RLE run MAY continue from one vector into the next one if the time interval is constant. A missing value (e.g. the marker `0xFF` for integers) only refers to the value of a single channel. A packed group contains 8 subsequent values of the stream, each with a delta to the previous value of its own channel, and MAY also span multiple vectors (at constant time interval).
-- A block always contains complete vectors.
+- A block always contains complete vectors. Decoders MUST reject a block which ends within a vector.
 
 Example for an accelerometer with 3 channels (x, y, z) in the middle of a block, where the previous vector was `x = 0, y = 0, z = 0` and the time interval is constant:
 
@@ -516,6 +522,8 @@ The end of the data of a block is determined by the medium:
 - If sent over a network, the data ends with the end of the message payload (see [Transmission over networks](#transmission-over-networks)).
 
 The byte `0x00` may occur within the payload of a sample (e.g. in the bytes of a float, a string or a packed group). It only marks the end of the block at the position of a tag, which never contains `0x00` otherwise.
+
+Decoders MUST reject a block which ends within the header or within a sample (except for incomplete blocks in files, see [Storage in files](#storage-in-files)).
 
 ### Storage in files
 
@@ -563,7 +571,7 @@ If LiTS data is stored directly in flash memory without a file system, the lengt
 
 ### Transmission over networks
 
-If LiTS data is sent over a network (e.g. as CoAP payload), each message contains exactly one complete block. The data of the block ends with the end of the payload, so neither the `0x00` byte nor the CRC are added. The integrity of the data is ensured by the network protocol.
+If LiTS data is sent over a network (e.g. as CoAP payload), each message contains exactly one complete block. The data of the block ends with the end of the payload, so neither the `0x00` byte nor the CRC are added. The integrity of the data is ensured by the network protocol. As the end of the block is given by the payload, a byte `0x00` at the position of a tag is invalid and decoders MUST reject the block.
 
 The magic bytes are not used, as the payload format is determined by the protocol (e.g. the CoAP content format).
 
@@ -597,16 +605,30 @@ The [test vectors](test-vectors/README.md) contain the expected output of the re
 
 ## Decoder requirements
 
-The following list summarizes the requirements for decoders, which are specified in the respective sections:
+The following list summarizes the requirements for decoders, which are specified in the respective sections.
 
-- Unknown ancillary extensions MUST be skipped, a block with an unknown critical extension MUST be rejected ([Header extensions](#header-extensions)).
-- A block with an invalid `ValueFmt` (`0x00`) MUST be rejected ([Value format](#value-format-valuefmt)).
-- A block with a varint that does not fit into 64 bits MUST be rejected ([Varint](#varint)).
-- A block MUST be rejected if a Boolean delta results in a value other than 0 or 1 ([Booleans](#booleans)).
-- A block MUST be rejected if the sum of leading and trailing zero bytes of a float is not less than the size of the value ([Floating point values](#floating-point-values)).
-- A delta of 0 and an RLE count of 1 MUST both be accepted for unchanged values ([Missing values](#missing-values)).
-- Blocks of a time series MUST NOT be assumed to be sorted by time or non-overlapping ([Block sequences](#block-sequences)).
-- The data of corrupted blocks MUST be discarded, samples of an incomplete last block MUST be treated as unverified ([Storage in files](#storage-in-files)).
+Decoders MUST reject a block with:
+
+- a format version other than 1 ([Format version](#format-version-ver))
+- an invalid or reserved `ValueFmt` ([Value format](#value-format-valuefmt))
+- an unknown critical extension ([Header extensions](#header-extensions))
+- a channel count of 0 or an invalid value of the channel count extension ([Critical extensions](#critical-extensions))
+- a varint which does not fit into 64 bits or is not encoded with the minimum number of bytes ([Varint](#varint))
+- a time interval of 0 or less for any sample except the first one ([Encoding state](#encoding-state))
+- a byte after a timestamp tag `011Ctttt` which is not a value tag ([Timestamps](#interval-changed-value-follows))
+- a Boolean delta which results in a value other than 0 or 1 ([Booleans](#booleans))
+- a float with a sum of leading and trailing zero bytes which is not less than the size of the value ([Floating point values](#floating-point-values))
+- a string which is not valid UTF-8 or a reference to a string number which is not in the string table ([Strings](#strings))
+- a timestamp tag at the position of a channel other than the first one, or an incomplete vector at the end ([Vectors](#vectors))
+- data which ends within the header or a sample ([End of block](#end-of-block))
+- a byte `0x00` at the position of a tag in a network message ([Transmission over networks](#transmission-over-networks))
+
+In addition, decoders:
+
+- MUST skip unknown ancillary extensions ([Header extensions](#header-extensions))
+- MUST accept both a delta of 0 and an RLE count of 1 for unchanged values ([Missing values](#missing-values))
+- MUST NOT assume that the blocks of a time series are sorted by time or non-overlapping ([Block sequences](#block-sequences))
+- MUST discard the data of corrupted blocks and MUST treat the samples of an incomplete last block as unverified ([Storage in files](#storage-in-files))
 
 ## Appendix: Example file
 
