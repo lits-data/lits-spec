@@ -1,4 +1,4 @@
-# LiTS - Lightweight/Libre/Little Time Series Format
+# LiTS - Lightweight Time Series Format
 
 Format version: 1
 
@@ -19,7 +19,7 @@ This specification describes a time-series data storage format that can be imple
 - `0x00` marks the end of a block of data
 - The data type of a time series is stored in the header of each block, so each block can be decoded independently
 
-Time series of integers can be compressed much more efficiently than float, so float variables should be stored as scaled integers if possible (see [Value format](#value-format-valuefmt)).
+Time series of integers can be compressed much more efficiently than float, so float variables SHOULD be stored as scaled integers if possible (see [Value format](#value-format-valuefmt)).
 
 ### Scope
 
@@ -27,7 +27,7 @@ A LiTS file or message contains the samples of exactly one time series. Multiple
 
 ### Conventions
 
-The words *must*, *must not*, *should* and *may* describe requirements for encoders and decoders in the sense of [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119). Paragraphs marked as *Note* are informative.
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) when, and only when, they appear in all capitals, as shown here. Paragraphs marked as *Note* are informative.
 
 Bits are numbered from 0 (least significant) to 7 (most significant). Bit patterns like `10Cxxxxx` are written with the most significant bit first; letters denote fields described below the pattern.
 
@@ -47,7 +47,7 @@ The samples are encoded relative to their predecessor:
 - Values are stored as the difference (delta) to the previous value, or as XOR with the previous value for floating point numbers.
 - Consecutive samples with a constant interval and an unchanged value are combined to a single run-length count.
 
-If stored in a file, each block has its own checksum, allowing to restore partial data from a corrupted file if some of the blocks are invalid. If sent over a network, each message contains one block (see [Framing](#framing)).
+If stored in a file, each block has its own checksum, allowing to restore partial data from a corrupted file if some of the blocks are invalid. If sent over a network, each message contains one block (see [Framing](#framing)). A complete annotated file is shown in the [appendix](#appendix-example-file).
 
 > **Note:** The block size can be chosen during compression of the data depending on available memory, latency and reliability requirements. A block size of around 1 KiB seems feasible for many use cases. Larger block sizes increase the overall compression, whereas smaller block size allows to recover more data from corrupted files. If LiTS data is directly sent over a network connection, one block should ideally fit into one message (e.g. a single CoAP packet). For live data with slow sampling rate it may be preferable to use smaller block sizes so that it does not take too long to fill up and send out one block of data.
 
@@ -74,7 +74,9 @@ If stored in a file, each block has its own checksum, allowing to restore partia
 
 Unsigned integers of variable size are stored as varints in the same way as in [ProtoBuf](https://protobuf.dev/programming-guides/encoding/): each byte contains 7 bits of the integer, least significant group first, and bit 7 is the continuation bit (set if another byte follows).
 
-Varints must always be encoded with the minimum number of bytes (i.e. the last byte must not have all payload bits zero, except if the entire varint is a single byte). This guarantees that each value has exactly one encoding and that the special single-byte codes described below are unambiguous.
+Varints MUST always be encoded with the minimum number of bytes (i.e. the last byte MUST NOT have all payload bits zero, except if the entire varint is a single byte). This guarantees that each value has exactly one encoding and that the special single-byte codes described below are unambiguous.
+
+All varints in this specification contain unsigned 64-bit integers, so a varint has at most 10 bytes. Decoders MUST reject a block with a varint that does not fit into 64 bits.
 
 Within encoded samples, the first bits of a varint are stored in the tag byte, see [Tag byte](#tag-byte).
 
@@ -156,9 +158,9 @@ For relative time (see [`TimeZone`](#time-zone-timezone)), the calendar units si
 
 The `StartTime` field contains the start timestamp of the block in the unit given by `TimeUnit`, stored as an unsigned [varint](#varint). For absolute time, `StartTime` is counted from the Unix epoch (1 January 1970, 00:00 UTC). For relative time (see [`TimeZone`](#time-zone-timezone)), it is a value counted from the beginning of the measurement (e.g. `0` for the first block of a measurement).
 
-`StartTime` must fit into an unsigned 64-bit integer. Therefore, absolute time is only possible with time units of 1 ns or coarser (absolute timestamps in nanoseconds fit into 64 bits until the year 2554). Finer time units can be used with relative time.
+`StartTime` MUST fit into an unsigned 64-bit integer. Therefore, absolute time is only possible with time units of 1 ns or coarser (absolute timestamps in nanoseconds fit into 64 bits until the year 2554). Finer time units can be used with relative time.
 
-The timestamps of the samples within the block are always stored relative to `StartTime`, i.e. the actual timestamp of a sample is `StartTime + t[k]`. Encoders should use the timestamp of the first sample of the block as `StartTime`, so that the stored relative timestamps start at 0. Knowing the start of each block from its header also allows to find the blocks of a certain time range without decoding the data.
+The timestamps of the samples within the block are always stored relative to `StartTime`, i.e. the actual timestamp of a sample is `StartTime + t[k]`. Encoders SHOULD use the timestamp of the first sample of the block as `StartTime`, so that the stored relative timestamps start at 0. Knowing the start of each block from its header also allows to find the blocks of a certain time range without decoding the data.
 
 ### Time zone (TimeZone)
 
@@ -176,7 +178,7 @@ The special value for unknown local time corresponds to the offset `-00:00` in [
 
 For units from seconds up to hours, the offset is metadata that allows to determine the local time of a sample. For calendar units, the offset defines the boundaries of the periods (e.g. a day starts at local midnight) and is needed to convert the period to UTC.
 
-A fixed offset can't describe daylight saving time (DST) changes. For units from seconds up to hours, the offset applies to the entire block and a new block has to be started if the local offset changes (see [Encoder requirements](#encoder-requirements)). For calendar units, a single block typically spans DST changes (e.g. monthly data for a year). In this case, the field contains the offset valid at `StartTime` and decoders may use it as an approximation when converting to UTC. The period indices themselves are unaffected, as they are already counted in local time. The exact local calendar can be described with the optional IANA time zone name [header extension](#header-extensions) (e.g. `Europe/Berlin`).
+A fixed offset can't describe daylight saving time (DST) changes. For units from seconds up to hours, the offset applies to the entire block and a new block MUST be started if the local offset changes (see [Encoder requirements](#encoder-requirements)). For calendar units, a single block typically spans DST changes (e.g. monthly data for a year). In this case, the field contains the offset valid at `StartTime` and decoders MAY use it as an approximation when converting to UTC. The period indices themselves are unaffected, as they are already counted in local time. The exact local calendar can be described with the optional IANA time zone name [header extension](#header-extensions) (e.g. `Europe/Berlin`).
 
 ### Value format (ValueFmt)
 
@@ -205,7 +207,7 @@ For integers, the actual value is the stored integer multiplied by the scaling f
 
 As an example, `0x7F` specifies a base-10 exponent of `-1`, so the scaling factor is `10^-1 = 0.1`. A temperature value of `23.1 °C` would be stored as `231`.
 
-Integers without scaling can be stored with either exponent 0 (`0x40` or `0x80`). Encoders should use `0x40`.
+Integers without scaling can be stored with either exponent 0 (`0x40` or `0x80`). Encoders SHOULD use `0x40`.
 
 The integer values are signed 64-bit integers. Deltas between values are calculated with two's complement wrap-around arithmetic (modulo 2^64), so that each delta fits into a signed 64-bit integer and the zig-zag encoded delta into an unsigned 64-bit integer (varint with at most 10 bytes).
 
@@ -222,7 +224,7 @@ If the bit `E` is set, header extensions follow after the `StartTime` field. Eac
 
 The list of extensions is terminated by a type byte `0x00` (without length and value).
 
-Bit 6 of the type marks an extension as *critical*. Critical extensions may change the encoding or the interpretation of the data (e.g. an additional scaling factor). Decoders must reject a block if it contains an unknown critical extension. All other extensions are *ancillary*: they contain metadata only and decoders must skip them if the type is unknown, using the length field.
+Bit 6 of the type marks an extension as *critical*. Critical extensions may change the encoding or the interpretation of the data (e.g. an additional scaling factor). Decoders MUST reject a block if it contains an unknown critical extension. All other extensions are *ancillary*: they contain metadata only and decoders MUST skip them if the type is unknown, using the length field.
 
 Bit 7 of the type marks an extension as application-specific. These types are not defined by this specification.
 
@@ -246,11 +248,11 @@ The following ancillary extension types are defined (all values are UTF-8 string
 | `0x04` | IANA time zone name | `Europe/Berlin` |
 | `0x05` | channel names for vectors | `x,y,z` |
 
-The unit is an arbitrary string. To simplify the exchange of data with other systems, it is recommended to use the unit names of the [SenML units registry](https://www.iana.org/assignments/senml/senml.xhtml#senml-units) (e.g. "V", "A", "Cel", "W" or "kWh") where possible.
+The unit is an arbitrary string. To simplify the exchange of data with other systems, it is RECOMMENDED to use the unit names of the [SenML units registry](https://www.iana.org/assignments/senml/senml.xhtml#senml-units) (e.g. "V", "A", "Cel", "W" or "kWh") where possible.
 
-For [vectors](#vectors), the name extension `0x01` contains the name of the entire time series (e.g. "Acceleration"). Additionally, the channels can optionally be named with the extension `0x05`, which contains the names of all channels in the order of the channels, separated by commas. Channel names must not contain commas. If the channel names are not specified, the channels are identified by their index (starting from 0). The unit applies to all channels.
+For [vectors](#vectors), the name extension `0x01` contains the name of the entire time series (e.g. "Acceleration"). Additionally, the channels can optionally be named with the extension `0x05`, which contains the names of all channels in the order of the channels, separated by commas. Channel names MUST NOT contain commas. If the channel names are not specified, the channels are identified by their index (starting from 0). The unit applies to all channels.
 
-Ancillary extensions contain metadata of the entire time series. To save space, encoders may store them only in the first block of a file or omit them entirely if the metadata is known by other means (e.g. from the file name or the CoAP resource). Encoders may repeat them in subsequent blocks, so that the metadata can still be recovered if the first block is corrupted. If an ancillary extension is contained in multiple blocks of the same time series, it must have the same value in all blocks.
+Ancillary extensions contain metadata of the entire time series. To save space, encoders MAY store them only in the first block of a file or omit them entirely if the metadata is known by other means (e.g. from the file name or the CoAP resource). Encoders MAY repeat them in subsequent blocks, so that the metadata can still be recovered if the first block is corrupted. If an ancillary extension is contained in multiple blocks of the same time series, it MUST have the same value in all blocks.
 
 #### Critical extensions
 
@@ -262,7 +264,7 @@ The following critical extension types are defined:
 
 All other types up to `0x7F` are reserved.
 
-Critical extensions are required to decode the data, so they must be contained in every block where they apply.
+Critical extensions are required to decode the data, so they MUST be contained in every block where they apply.
 
 ## Sample encoding
 
@@ -281,6 +283,8 @@ A new sample `(t[k], v[k])` is encoded as
                xor[k] = v[k] XOR v[k-1]    (floats)
 
 The time interval is considered *constant* if `dd[k] = 0` and the value is considered *unchanged* if `delta[k] = 0` (or `xor[k] = 0` for floats).
+
+Every sample updates `t[k-1]` and `d[k-1]` for the next one, regardless of how it is encoded. Samples without a timestamp tag (RLE counts, values and packed groups at constant interval) have `dd[k] = 0`, i.e. they follow at the interval of the previous sample. After a timestamp tag `010Ctttt` or `011Ctttt`, the changed interval therefore applies to all following samples until the next timestamp tag.
 
 At the beginning of each block, the complete state is set to zero (previous timestamp 0, previous interval 0, previous value 0 or all-zero bit pattern for floats, empty string for strings). Hence, no special encoding is needed for the first sample: its timestamp is stored as delta-of-delta vs. 0, i.e. the relative timestamp itself (normally 0, see [`StartTime`](#start-time-starttime)), and its value is stored as delta vs. 0, i.e. the value itself. As the state is reset in every block, each block can be decoded independently of the others.
 
@@ -357,7 +361,7 @@ or for floats:
 
     011Ctttt [Cttttttt ...] 1yyyzzzz xxxxxxxx ...
 
-A [packed group](#packed-groups) or a [missing value](#missing-values) may also follow the timestamp.
+A [packed group](#packed-groups) or a [missing value](#missing-values) MAY also follow the timestamp.
 
 ### Integer values
 
@@ -376,11 +380,11 @@ For noisy signals, most samples change, so each sample needs at least one byte w
     b: bit width minus 1 (0 to 62, i.e. 1 to 63 bits per delta)
     p: 8 zig-zag encoded deltas with b+1 bits each, i.e. b+1 bytes in total
 
-The value `b = 63` (i.e. the byte `0xFF`) is not a packed group, but the [missing value marker](#missing-values). Deltas which need 64 bits after zig-zag encoding (i.e. deltas with a magnitude of at least 2^62) can't be stored in packed groups and have to be stored individually.
+The value `b = 63` (i.e. the byte `0xFF`) is not a packed group, but the [missing value marker](#missing-values). Deltas which need 64 bits after zig-zag encoding (i.e. deltas with a magnitude of at least 2^62) can't be stored in packed groups and MUST be stored individually.
 
 All 8 samples of a group are at constant time interval. The deltas are calculated in the same way as for single samples, i.e. each delta refers to the value of the previous sample (the last value before the group for the first delta, the previous sample within the group for the following deltas). After the group, the value of the 8th sample is the previous value for the next sample.
 
-A packed group may also follow a timestamp tag `011Ctttt`. In this case, the changed timestamp applies to the first sample of the group and the remaining 7 samples follow at the new constant interval:
+A packed group MAY also follow a timestamp tag `011Ctttt`. In this case, the changed timestamp applies to the first sample of the group and the remaining 7 samples follow at the new constant interval:
 
     011Ctttt [Cttttttt ...] 11bbbbbb pppppppp ...
 
@@ -396,7 +400,7 @@ Packed groups can't contain missing values. The encoder decides for each group w
 
 #### Booleans
 
-Boolean values are stored like integers with `false = 0` and `true = 1`. So a change from `false` to `true` is stored as delta `+1` (`0x82`) and a change from `true` to `false` as delta `-1` (`0x81`). Decoders must reject a block if a delta results in a value other than 0 or 1.
+Boolean values are stored like integers with `false = 0` and `true = 1`. So a change from `false` to `true` is stored as delta `+1` (`0x82`) and a change from `true` to `false` as delta `-1` (`0x81`). Decoders MUST reject a block if a delta results in a value other than 0 or 1.
 
 ### Floating point values
 
@@ -409,7 +413,7 @@ Floating point variables are XOR'ed with previous value (same as in Gorilla pape
 
 For the XOR operation, the IEEE 754 bit pattern of the value is interpreted as an unsigned integer (32 bit for float, 64 bit for double). Leading zero bytes are the most significant bytes of this integer, trailing zero bytes the least significant bytes. The remaining bytes are stored in little-endian order (least significant byte first), independent of the byte order of the machine. The remaining bytes may contain zero bytes themselves, only leading and trailing zero bytes are omitted.
 
-At least one byte remains, as an XOR result of 0 (unchanged value) is stored with RLE instead. Therefore, the sum of leading and trailing zero bytes must be less than the size of the value (4 for float, 8 for double). Decoders must reject a block with a larger sum.
+At least one byte remains, as an XOR result of 0 (unchanged value) is stored with RLE instead. Therefore, the sum of leading and trailing zero bytes MUST be less than the size of the value (4 for float, 8 for double). Decoders MUST reject a block with a larger sum.
 
 Example: The XOR result `0x00123400` of two floats has 1 leading and 1 trailing zero byte, so it is stored as
 
@@ -423,7 +427,9 @@ For UTF-8 strings the first byte(s) store the length of the string, followed by 
     x: unsigned varint containing length of the string in bytes
     s: actual bytes of the string
 
-Within one block of data, each non-empty string stored with its length and bytes gets an increasing number (starting from 0) in the order of appearance. Subsequent same strings can reference this number instead of the actual string to save space. Encoders should always reference strings which are already in this table instead of storing them again. The empty string is not added to this table, as it is already encoded in a single byte.
+Within one block of data, each non-empty string stored with its length and bytes gets an increasing number (starting from 0) in the order of appearance. Subsequent same strings can reference this number instead of the actual string to save space. Encoders SHOULD always reference strings which are already in this table instead of storing them again. The empty string is not added to this table, as it is already encoded in a single byte.
+
+> **Note:** The size of the string table is not limited explicitly, but it is bounded by the block size, as each entry needs at least 2 bytes in the block. A decoder with little memory can store the entries as references to the positions of the strings in the block instead of copying them.
 
     11Cxxxxx [Cxxxxxxx ...]
     x: unsigned varint containing above mentioned string number
@@ -448,17 +454,17 @@ If the next valid value is equal to the last valid value, it is stored with a de
     10000000   value 5 again (delta 0 to the last valid value)
     00000001   RLE 1: value unchanged
 
-For valid values, a delta of 0 is equivalent to an RLE count of 1. Encoders should use RLE in this case, but decoders must accept both.
+For valid values, a delta of 0 is equivalent to an RLE count of 1. Encoders SHOULD use RLE in this case, but decoders MUST accept both.
 
 For strings, `0x80` is the empty string (length 0), which also serves as the missing value, i.e. an empty string and a missing string are considered the same. As the string state is reset to the empty string at the beginning of each block, a block starts in the missing state for strings.
 
-Floating point values use the native IEEE 754 NaN instead of the `0xFF` marker. Encoders should always use the canonical quiet NaN bit pattern (`0x7FC00000` for float, `0x7FF8000000000000` for double), so that consecutive NaNs XOR to zero and can be run-length encoded.
+Floating point values use the native IEEE 754 NaN instead of the `0xFF` marker. Encoders SHOULD always use the canonical quiet NaN bit pattern (`0x7FC00000` for float, `0x7FF8000000000000` for double), so that consecutive NaNs XOR to zero and can be run-length encoded.
 
 ### Vectors
 
 Multiple values of similar data which are sampled at the same time (e.g. the 3 axes of an accelerometer or the cell voltages of a battery) can be stored as a vector in one block. All values of a vector share the same timestamp, so irregular timestamps have to be stored only once, and the metadata applies to all channels.
 
-All channels of a vector should describe the same quantity with the same unit and resolution. Unrelated quantities (e.g. temperature and humidity of the same sensor) should be stored as separate time series, as they share neither the value format nor the unit, and their values usually change independently of each other, which reduces the efficiency of run-length encoding in a vector.
+All channels of a vector SHOULD describe the same quantity with the same unit and resolution. Unrelated quantities (e.g. temperature and humidity of the same sensor) SHOULD be stored as separate time series, as they share neither the value format nor the unit, and their values usually change independently of each other, which reduces the efficiency of run-length encoding in a vector.
 
 The number of channels `N` is specified with the [critical header extension](#critical-extensions) `0x40`. Without this extension, a block contains a single channel (`N = 1`), as described in the previous sections. All channels have the same value format and scaling factor.
 
@@ -470,7 +476,7 @@ Each value is encoded with the same tags as for a single channel, with the follo
 
 - Each channel has its own previous value `v[k-1]` in the encoding state. A delta (or XOR for floats) always refers to the previous value of the same channel, not to the previous value in the stream. Within one block, all channels share the same string table.
 - The timestamp and the time interval exist only once for all channels. The tags with a changed timestamp (`010Ctttt` and `011Ctttt`) are only allowed for the first channel and apply to the entire vector.
-- All other tags refer to individual values, which are counted in the order of the stream. RLE (`00Cnnnnn`) counts the number of subsequent values in the stream which are unchanged, where each value is compared with the previous value of its own channel (same as for deltas). An RLE run may continue from one vector into the next one if the time interval is constant. A missing value (e.g. the marker `0xFF` for integers) only refers to the value of a single channel. A packed group contains 8 subsequent values of the stream, each with a delta to the previous value of its own channel, and may also span multiple vectors (at constant time interval).
+- All other tags refer to individual values, which are counted in the order of the stream. RLE (`00Cnnnnn`) counts the number of subsequent values in the stream which are unchanged, where each value is compared with the previous value of its own channel (same as for deltas). An RLE run MAY continue from one vector into the next one if the time interval is constant. A missing value (e.g. the marker `0xFF` for integers) only refers to the value of a single channel. A packed group contains 8 subsequent values of the stream, each with a delta to the previous value of its own channel, and MAY also span multiple vectors (at constant time interval).
 - A block always contains complete vectors.
 
 Example for an accelerometer with 3 channels (x, y, z) in the middle of a block, where the previous vector was `x = 0, y = 0, z = 0` and the time interval is constant:
@@ -490,15 +496,15 @@ Example for an accelerometer with 3 channels (x, y, z) in the middle of a block,
 
 ## Block sequences
 
-As every block contains a complete header, the following header fields may change from one block to the next one within the same time series:
+As every block contains a complete header, the following header fields MAY change from one block to the next one within the same time series:
 
 - `TimeUnit` (e.g. switching to a lower sampling rate)
 - `TimeZone` (e.g. at DST changes or if the time is synchronized and switches from relative to absolute time)
 - `ValueFmt` (e.g. a different scaling factor after a firmware update)
 
-The number of channels and the meaning of the values must be the same in all blocks of a time series.
+The number of channels and the meaning of the values MUST be the same in all blocks of a time series.
 
-Timestamps are strictly increasing within a block, but not necessarily across blocks. If the clock of the device goes backwards, a new block is started (see [Encoder requirements](#encoder-requirements)) and its `StartTime` may be earlier than the last timestamp of the previous block. Readers must therefore not assume that the blocks of a time series are sorted by time or that their time ranges don't overlap.
+Timestamps are strictly increasing within a block, but not necessarily across blocks. If the clock of the device goes backwards, a new block is started (see [Encoder requirements](#encoder-requirements)) and its `StartTime` may be earlier than the last timestamp of the previous block. Readers MUST NOT assume that the blocks of a time series are sorted by time or that their time ranges don't overlap.
 
 ## Framing
 
@@ -513,7 +519,7 @@ The byte `0x00` may occur within the payload of a sample (e.g. in the bytes of a
 
 ### Storage in files
 
-The file name should end with `.lits` and contain the name of the time series, e.g. `node-id/BatVoltage_V.lits`.
+The file name SHOULD end with `.lits` and contain the name of the time series, e.g. `node-id/BatVoltage_V.lits`.
 
 A file contains the magic bytes, followed by one or more blocks of the same time series:
 
@@ -539,7 +545,7 @@ A reader processes a file as follows:
 
 #### Recovery of corrupted files
 
-If a block is corrupted (i.e. the CRC check fails or the block can't be parsed), its data must be discarded. As the byte `0x00` may also occur within the payload of a sample, the end of a corrupted block and the start of the next block can't be found reliably by searching for `0x00`. Instead, the reader searches for the next valid block by checking each subsequent byte position as a candidate for a block header:
+If a block is corrupted (i.e. the CRC check fails or the block can't be parsed), its data MUST be discarded. As the byte `0x00` may also occur within the payload of a sample, the end of a corrupted block and the start of the next block can't be found reliably by searching for `0x00`. Instead, the reader searches for the next valid block by checking each subsequent byte position as a candidate for a block header:
 
 1. Check whether the header is plausible (e.g. format version 1, no invalid or reserved `ValueFmt`, no unknown critical extensions).
 2. Parse the block from this position up to the `0x00` byte at a tag position and check the CRC.
@@ -551,9 +557,9 @@ The probability that a wrong candidate passes the CRC check is negligible (about
 
 If the byte at the position of a block header is `0xFF`, the reader has reached the end of the written data (e.g. erased flash memory). As the format versions 0 and 7 are reserved, a block header never starts with `0xFF`.
 
-If a file ends without the `0x00` byte and CRC of the last block (e.g. due to a power loss while writing), the last block is incomplete. Readers may decode the samples of this block, but must treat them as unverified.
+If a file ends without the `0x00` byte and CRC of the last block (e.g. due to a power loss while writing), the last block is incomplete. Readers MAY decode the samples of this block, but MUST treat them as unverified.
 
-If LiTS data is stored directly in flash memory without a file system, the length of the written data is not known and an incomplete block is followed by erased bytes (`0xFF`). As `0xFF` is a valid tag, readers should ignore trailing `0xFF` bytes of an incomplete block before decoding it.
+If LiTS data is stored directly in flash memory without a file system, the length of the written data is not known and an incomplete block is followed by erased bytes (`0xFF`). As `0xFF` is a valid tag, readers SHOULD ignore trailing `0xFF` bytes of an incomplete block before decoding it.
 
 ### Transmission over networks
 
@@ -567,25 +573,25 @@ If a value with the same timestamp is received more than once, only the first va
 
 > **Note:** Keeping the first value is easier to implement than keeping the last one.
 
-Timestamps must be strictly increasing, i.e. each timestamp must be greater than the previous one. If the clock of the device goes backwards (e.g. after a time synchronization or a correction of the real-time clock), the encoder has to finish the current block and start a new one.
+Timestamps MUST be strictly increasing, i.e. each timestamp MUST be greater than the previous one. If the clock of the device goes backwards (e.g. after a time synchronization or a correction of the real-time clock), the encoder MUST finish the current block and start a new one.
 
-The timestamps relative to `StartTime` and the time intervals are signed 64-bit integers. If a timestamp is more than `2^63 - 1` after the `StartTime` of the current block, the encoder has to start a new block.
+The timestamps relative to `StartTime` and the time intervals are signed 64-bit integers. If a timestamp is more than `2^63 - 1` after the `StartTime` of the current block, the encoder MUST start a new block.
 
-For absolute timestamps in units from seconds up to hours, a new block has to be started if the local UTC offset changes (e.g. at DST changes), so that the `TimeZone` field of each block is valid for all of its samples.
+For absolute timestamps in units from seconds up to hours, a new block MUST be started if the local UTC offset changes (e.g. at DST changes), so that the `TimeZone` field of each block is valid for all of its samples.
 
-Before a block is finished, a pending RLE count must be written, so that the last unchanged samples are not lost.
+Before a block is finished, a pending RLE count MUST be written, so that the last unchanged samples are not lost.
 
-For vectors, a block must only be finished after a complete vector.
+For vectors, a block MUST only be finished after a complete vector.
 
 Further requirements and recommendations for encoders are given in the respective sections:
 
-- Varints must use the minimum number of bytes ([Varint](#varint)).
-- `StartTime` should be the timestamp of the first sample ([Start time](#start-time-starttime)).
-- Unscaled integers should use `ValueFmt` `0x40` ([Value format](#value-format-valuefmt)).
-- Critical extensions must be contained in every block, ancillary extensions must have the same value in all blocks ([Header extensions](#header-extensions)).
-- Unchanged valid values should be stored with RLE instead of a delta of 0 ([Missing values](#missing-values)).
-- Strings already in the string table should be referenced ([Strings](#strings)).
-- NaN should use the canonical quiet NaN bit pattern ([Missing values](#missing-values)).
+- Varints MUST use the minimum number of bytes ([Varint](#varint)).
+- `StartTime` SHOULD be the timestamp of the first sample ([Start time](#start-time-starttime)).
+- Unscaled integers SHOULD use `ValueFmt` `0x40` ([Value format](#value-format-valuefmt)).
+- Critical extensions MUST be contained in every block, ancillary extensions MUST have the same value in all blocks ([Header extensions](#header-extensions)).
+- Unchanged valid values SHOULD be stored with RLE instead of a delta of 0 ([Missing values](#missing-values)).
+- Strings already in the string table SHOULD be referenced ([Strings](#strings)).
+- NaN SHOULD use the canonical quiet NaN bit pattern ([Missing values](#missing-values)).
 
 The [test vectors](test-vectors/README.md) contain the expected output of the reference implementation, incl. its encoding decisions.
 
@@ -593,13 +599,52 @@ The [test vectors](test-vectors/README.md) contain the expected output of the re
 
 The following list summarizes the requirements for decoders, which are specified in the respective sections:
 
-- Unknown ancillary extensions must be skipped, a block with an unknown critical extension must be rejected ([Header extensions](#header-extensions)).
-- A block with an invalid `ValueFmt` (`0x00`) is rejected ([Value format](#value-format-valuefmt)).
-- A block must be rejected if a Boolean delta results in a value other than 0 or 1 ([Booleans](#booleans)).
-- A block must be rejected if the sum of leading and trailing zero bytes of a float is not less than the size of the value ([Floating point values](#floating-point-values)).
-- A delta of 0 and an RLE count of 1 must both be accepted for unchanged values ([Missing values](#missing-values)).
-- Blocks of a time series must not be assumed to be sorted by time or non-overlapping ([Block sequences](#block-sequences)).
-- The data of corrupted blocks must be discarded, samples of an incomplete last block must be treated as unverified ([Storage in files](#storage-in-files)).
+- Unknown ancillary extensions MUST be skipped, a block with an unknown critical extension MUST be rejected ([Header extensions](#header-extensions)).
+- A block with an invalid `ValueFmt` (`0x00`) MUST be rejected ([Value format](#value-format-valuefmt)).
+- A block with a varint that does not fit into 64 bits MUST be rejected ([Varint](#varint)).
+- A block MUST be rejected if a Boolean delta results in a value other than 0 or 1 ([Booleans](#booleans)).
+- A block MUST be rejected if the sum of leading and trailing zero bytes of a float is not less than the size of the value ([Floating point values](#floating-point-values)).
+- A delta of 0 and an RLE count of 1 MUST both be accepted for unchanged values ([Missing values](#missing-values)).
+- Blocks of a time series MUST NOT be assumed to be sorted by time or non-overlapping ([Block sequences](#block-sequences)).
+- The data of corrupted blocks MUST be discarded, samples of an incomplete last block MUST be treated as unverified ([Storage in files](#storage-in-files)).
+
+## Appendix: Example file
+
+A temperature series with a resolution of 0.1 °C, sampled every 10 minutes with one missing value and one longer interval at the end:
+
+    time         value
+    1700000000   23.1
+    1700000600   23.1
+    1700001200   23.1
+    1700001800   23.3
+    1700002400   (missing)
+    1700003000   23.2
+    1700003900   23.2
+
+The file contains a single block with the name of the time series as header extension (41 bytes in total, created by the reference implementation):
+
+    4c 69 54 53                        magic bytes "LiTS"
+
+    20                                 Ver = 1, TimeUnit = 0x00 (seconds)
+    83                                 TimeZone = -63 (local time unknown), E = 1
+    7f                                 ValueFmt: integer, base-10 exponent -1
+    80 e2 cf aa 06                     StartTime = 1700000000 (varint)
+    01 0b 74 65 6d 70 65 72 61 74 75 72 65
+                                       extension 0x01 (name), 11 bytes: "temperature"
+    00                                 end of extension list
+
+    ae 0e                              t = 0:    value 231 (delta +231, zig-zag 462)
+    50 4b                              t = 600:  interval changed by +600 (zig-zag 1200), value unchanged
+    01                                 t = 1200: RLE 1, interval and value unchanged
+    84                                 t = 1800: value 233 (delta +2)
+    ff                                 t = 2400: value missing
+    81                                 t = 3000: value 232 (delta -1 to the last valid value 233)
+    58 25                              t = 3900: interval changed by +300 (zig-zag 600), value unchanged
+
+    00                                 end of block
+    72 27 c1 98                        CRC-32 0x98c12772 of the block (header and data)
+
+The first sample has a relative timestamp of 0, which is equal to the initial state (`dd = 0`), so it is stored without a timestamp tag. Its value is stored as delta to the initial value 0. The second sample changes the interval from 0 to 600 s, which then stays constant until the last sample.
 
 ## References
 
