@@ -33,3 +33,9 @@ The Internet-Draft is written in Markdown for [kramdown-rfc](https://github.com/
 The Makefile installs both tools into `build/draft/` on first use (the gems with Bundler, xml2rfc in a Python venv), with the versions pinned in `draft/Gemfile.lock` and `draft/requirements.txt`. The output is written to `build/draft/draft-jaeger-lits.txt` and `.html`. The references are downloaded from the IETF bibliography server during the build, so network access is needed.
 
 The GitHub workflow `.github/workflows/draft.yml` builds the draft on every change in `draft/` and provides the output as artifact.
+
+## License
+
+The test vectors in `test-vectors/` are licensed under the [BSD 3-Clause License](LICENSE), which is the license used by the IETF Trust for code components in IETF documents.
+
+The Internet-Draft in `draft/` is subject to the rights and restrictions of the IETF Trust (BCP 78) once it is submitted to the IETF.
