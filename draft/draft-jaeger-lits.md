@@ -406,6 +406,10 @@ The value format is specified by the `ValueFmt` byte:
 |------|--------|
 | `1xxxxxxx` | integer, x: base-2 exponent (7-bit two's complement, -64 to 63) |
 | `01xxxxxx` | integer, x: base-10 exponent (6-bit two's complement, -32 to 31) |
+| `00000001` | bit field, 8 bits (`0x01`) |
+| `00000010` | bit field, 16 bits (`0x02`) |
+| `00000100` | bit field, 32 bits (`0x04`) |
+| `00001000` | bit field, 64 bits (`0x08`) |
 | `00001011` | Boolean (`0x0B`) |
 | `00001100` | UTF-8 string {{RFC3629}} (`0x0C`) |
 | `00001101` | double, binary64 of {{IEEE754}} (`0x0D`) |
@@ -740,12 +744,12 @@ So a change from `false` to `true` is stored as delta `+1` (`0x82`) and a
 change from `true` to `false` as delta `-1` (`0x81`). Decoders MUST
 reject a block if a delta results in a value other than 0 or 1.
 
-### Floating Point Values {#floats}
+### Floating Point Values and Bit Fields {#floats}
 
-Floating point values are XOR'ed with the previous value (as in
-{{GORILLA}}, where the XOR is the floating-point equivalent of the
-delta) and afterwards only the bytes between the leading and trailing
-zero bytes are stored:
+Floating point values and bit fields are XOR'ed with the previous value
+(as in {{GORILLA}}, where the XOR is the floating-point equivalent of
+the delta) and afterwards only the bytes between the leading and
+trailing zero bytes are stored:
 
 ~~~
 1yyyzzzz xxxxxxxx ...
@@ -754,17 +758,26 @@ z: number of trailing 0-bytes after XOR
 x: remaining bytes of the XOR'ed value
 ~~~
 
-For the XOR operation, the {{IEEE754}} bit pattern of the value is
-interpreted as an unsigned integer (32 bit for float, 64 bit for
-double). Leading zero bytes are the most significant bytes of this
-integer, trailing zero bytes the least significant bytes. The remaining
-bytes are stored in little-endian order ({{byte-order}}).
+For the XOR operation, the value is interpreted as an unsigned integer
+with a size of `n` bytes: the {{IEEE754}} bit pattern for floats
+(`n = 4`) and doubles (`n = 8`), and the bit field itself for bit fields
+(`n = 1`, `2`, `4` or `8` according to the value format). Leading zero
+bytes are the most significant bytes of this integer, trailing zero
+bytes the least significant bytes. The remaining bytes are stored in
+little-endian order ({{byte-order}}).
 
-At least one byte remains, as an XOR result of 0 (unchanged value) is
-stored with a token of type A or C instead. Therefore, the sum of
-leading and trailing zero bytes MUST be less than the size of the value
-(4 for float, 8 for double). Decoders MUST reject a block with a larger
-sum.
+The sum of leading and trailing zero bytes MUST be less than `n`, so
+that at least one byte remains, with one exception: an XOR result of 0
+is stored as `y = 0` and `z = n` without remaining bytes. As an
+unchanged value is stored more compactly with a token of type A or C,
+this is only needed for bit fields after a missing value ({{missing}}).
+Decoders MUST reject a block with any other combination of `y` and `z`
+which leaves no remaining bytes or exceeds `n`.
+
+Note: Bit fields are intended for flags like error states, where single
+bits change. With delta encoding, a change of a high bit results in a
+large delta, whereas the XOR only contains the changed bits, so that a
+single changed bit needs only 2 bytes.
 
 Example: The XOR result `0x00123400` of two floats has 1 leading and 1
 trailing zero byte, so it is stored as
@@ -809,18 +822,21 @@ to the positions of the strings in the block instead of copying them.
 ## Missing Values {#missing}
 
 A sample may have a timestamp but no valid value, e.g., if a sensor
-could not be read. For integer and Boolean values, the single byte
+could not be read. For integer, Boolean and bit field values, the single
+byte
 `0xFF` as value encoding marks the sample as missing ("NaN"), either as
 token of type B (only the byte `0xFF`) or after the delta-of-delta in a
-token of type D.
+token of type D. For bit fields, `0xFF` is not a valid XOR encoding, as
+`y + z` would exceed `n`.
 
 A missing value does not change the stored previous value `v[k-1]`: the
-next valid value is stored as delta to the last valid value and ends
-the missing state. A sensor outage needs only a few bytes, e.g.,
+next valid value is stored as delta (or XOR for bit fields) to the last
+valid value and ends the missing state. A sensor outage needs only a few bytes, e.g.,
 `0xFF 0x05` for six consecutive missing samples at constant interval.
 
 If the next valid value is equal to the last valid value, it is stored
-with a delta of 0 (`0x80`). Example for the values `5, missing, missing,
+with a delta of 0 (`0x80`), or for bit fields with an XOR of 0 (e.g.,
+`0x82` for 16 bits). Example for the values `5, missing, missing,
 5, 5` at constant interval:
 
 ~~~
@@ -831,7 +847,8 @@ with a delta of 0 (`0x80`). Example for the values `5, missing, missing,
 00000001   repetition 1: value unchanged
 ~~~
 
-For valid values, a delta of 0 is equivalent to a repetition count of 1.
+For valid values, a delta or XOR of 0 is equivalent to a repetition
+count of 1.
 Encoders SHOULD use a token of type A in this case, but decoders MUST
 accept both.
 
