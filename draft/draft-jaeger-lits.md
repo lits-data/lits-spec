@@ -171,7 +171,8 @@ This document uses the following terms:
 | Time interval `d[k]` | `t[k] - t[k-1]` |
 | Delta-of-delta `dd[k]` | Change of the time interval, `d[k] - d[k-1]` |
 | Delta | Difference of a value to the previous value of the same channel |
-| Tag | Most significant bits of the first byte of an encoded item, which determine its meaning |
+| Token | Encoded unit of the block data, describing one or more samples (or values of a vector), see {{tokens}} |
+| Tag | Most significant bits of the first byte of a token, which identify the token type |
 | Varint | Variable-length encoding of an integer, see {{varint}} |
 | Critical / ancillary extension | Header extension which is required / not required to decode the data |
 {: title="Terminology"}
@@ -185,9 +186,9 @@ samples:
 ~~~
 File    = "LiTS" [Block 0x00 CRC-32] [Block 0x00 CRC-32] ...
 Message = Block
-Block   = Header Sample Sample ...
+Block   = Header Token Token ...
 Header  = 3 fixed bytes, StartTime (varint), [header extensions]
-Sample  = Tag byte [varint continuation bytes] [value payload]
+Token   = one of the token types A to D, identified by a tag
 ~~~
 
 The samples are encoded relative to their predecessor:
@@ -197,7 +198,7 @@ The samples are encoded relative to their predecessor:
 - Values are stored as the difference (delta) to the previous value, or
   as XOR with the previous value for floating point numbers.
 - Consecutive samples with a constant interval and an unchanged value
-  are combined to a single run-length count.
+  are combined into a single token with a repetition count.
 
 If stored in a file, each block has its own checksum, allowing to
 restore partial data from a corrupted file if some of the blocks are
@@ -235,8 +236,8 @@ All varints in this specification contain unsigned 64-bit integers, so
 a varint has at most 10 bytes. Decoders MUST reject a block with a
 varint that does not fit into 64 bits.
 
-Within encoded samples, the first bits of a varint are stored in the
-tag byte, see {{tag-byte}}.
+Within tokens, a varint can also start in the first byte, after the
+tag, see {{tag-byte}}.
 
 ## Zig-zag Encoding {#zigzag}
 
@@ -253,26 +254,27 @@ decoding: n = (z >> 1) ^ -(z & 1)
 0 -> 0, -1 -> 1, 1 -> 2, -2 -> 3, 2 -> 4, ...
 ~~~
 
-## Varints in Tag Bytes {#tag-byte}
+## Varints after a Tag {#tag-byte}
 
-Each encoded sample starts with a tag byte ({{sample-encoding}}). The tag
-occupies the most significant bits of this byte, the remaining lower
-bits contain the beginning of a varint:
+The first byte of a token starts with a tag in its most significant
+bits, which identifies the token type ({{tokens}}). If the token
+contains a varint, its beginning is stored in the remaining lower bits
+of this byte:
 
-- In the tag byte, the most significant bit of the bits following the
-  tag is the continuation bit `C`. The remaining lower bits contain the
-  least significant bits of the varint.
+- The most significant bit of the bits following the tag is the
+  continuation bit `C`. The remaining lower bits contain the least
+  significant bits of the varint.
 - If `C` is set, another byte follows. In all following bytes, bit 7 is
   the continuation bit and bits 0-6 contain the next 7 bits of the
   varint (same as a regular varint, see {{varint}}).
 
-The minimum-length rule for varints also applies to varints starting in
-the tag byte.
+The minimum-length rule for varints also applies to varints starting
+after a tag.
 
 Example: An integer delta of 32 is zig-zag encoded to 64
 (`0b10_00000`). With a tag of 2 bits, the lower 5 bits (`0`) are stored
-in the tag byte with the continuation bit set, the remaining bits (`2`)
-in the following byte:
+in the first byte with the continuation bit set, the remaining bits
+(`2`) in the following byte:
 
 ~~~
 10100000 00000010
@@ -619,11 +621,9 @@ The time interval is considered *constant* if `dd[k] = 0` and the value
 is considered *unchanged* if `delta[k] = 0` (or `xor[k] = 0` for floats).
 
 Every sample updates `t[k-1]` and `d[k-1]` for the next one, regardless
-of how it is encoded. Samples without a timestamp tag (RLE counts,
-values and packed groups at constant interval) have `dd[k] = 0`, i.e.,
-they follow at the interval of the previous sample. After a timestamp
-tag `010Ctttt` or `011Ctttt`, the changed interval therefore applies to
-all following samples until the next timestamp tag.
+of how it is encoded. Only tokens of type C and D change the interval,
+which then applies to all following samples until the next token of
+type C or D.
 
 As timestamps are strictly increasing within a block (see
 {{encoder}}), the time interval `d[k]` of every sample except the first
@@ -644,72 +644,82 @@ Example for a series sampled every 10 s starting at the absolute time
 timestamps are `0, 10, 20, 30, ...` and the stored delta-of-deltas are
 `0, 10, 0, 0, ...`.
 
-## Scenarios {#scenarios}
+## Token Types {#tokens}
 
-Depending on whether the time interval is constant and the value is
-unchanged ({{state}}), each sample is stored in one of the following
-four scenarios A to D, starting with the most compact one.
+The data of a block is a sequence of tokens. Each token adds one or more
+samples, based on the encoding state ({{state}}). For vectors, the
+tokens refer to the values of the individual channels instead of
+samples, see {{vectors}}.
 
-### Steady State (A) {#rle}
+The type of a token is identified by the tag in the most significant
+bits of its first byte: `00` for type A, `1` for type B, `010` for type
+C and `011` for type D. The token types are described in the order of
+their space consumption, starting with the most compact one.
 
-Consecutive samples at a constant time interval with unchanged values
-are combined into a single run-length (RLE) count:
+### Repetition (A) {#repetition}
 
 ~~~
 00Cnnnnn [Cnnnnnnn ...]
-n: unsigned varint containing the number of samples
+n: unsigned varint containing the number of repetitions
 ~~~
 
-The count is always at least 1, so the byte `0x00` never occurs as a tag
-and can be used as the end-of-block marker ({{end-of-block}}). An RLE
-count of 0 can't occur in a valid block: its minimal encoding is the
-end-of-block marker `0x00` and longer encodings (e.g., `0x20 0x00`) are
-rejected as non-minimal varints.
+The previous sample is repeated `n` times at the previous interval,
+i.e., each repetition adds a sample with the timestamp
+`t[k-1] + d[k-1]` and the previous value, including its missing state
+({{missing}}). Encoders use this token type for consecutive samples at
+a constant interval with unchanged value (run-length encoding).
 
 This allows to store slowly changing values or simple Boolean on/off
 states very efficiently. Even strings like the commit hash of the
 firmware of a device can be stored as a time series, only consuming a
 few bytes for every "event" (change of firmware in this case).
 
-### Changed Value (B) {#value-only}
+The count is always at least 1, so the byte `0x00` never occurs at the
+start of a token and can be used as the end-of-block marker
+({{end-of-block}}). A count of 0 can't occur in a valid block: its
+minimal encoding is the end-of-block marker `0x00` and longer encodings
+(e.g., `0x20 0x00`) are rejected as non-minimal varints.
 
-If the time interval is constant, but the value changed, only the value
-is stored, using the encoding of the value format ({{values}}).
+### Value (B) {#value-only}
 
-### Changed Interval (C) {#time-only}
+The token consists only of a value encoding ({{values}}). It adds a
+sample at the previous interval, i.e., with the timestamp
+`t[k-1] + d[k-1]`, and the decoded value. A packed group ({{packed}})
+adds 8 samples. Encoders use this token type for samples at a constant
+interval with changed value.
 
-If the time interval changed, but the value is unchanged, only the
-delta-of-delta of the timestamp is stored:
+### Interval (C) {#time-only}
 
 ~~~
 010Ctttt [Cttttttt ...]
-t: zig-zag varint containing delta-of-delta for timestamp
+t: zig-zag varint containing delta-of-delta of the timestamp
 ~~~
 
-### Changed Interval and Value (D) {#time-value}
+The interval is changed by the delta-of-delta (`d[k] = d[k-1] + dd[k]`),
+and a sample with the timestamp `t[k-1] + d[k]` and the previous value
+(including its missing state) is added. Encoders use this token type
+for samples with changed interval, but unchanged value.
 
-This scenario allows only little compression. The delta-of-delta of the
-timestamp is followed by the value, encoded as in scenario B. For example for integers:
-
-~~~
-011Ctttt [Cttttttt ...] 10Cxxxxx [Cxxxxxxx ...]
-t: zig-zag varint containing delta-of-delta for timestamp
-x: zig-zag varint containing delta for value
-~~~
-
-or for floats:
+### Interval and Value (D) {#time-value}
 
 ~~~
-011Ctttt [Cttttttt ...] 1yyyzzzz xxxxxxxx ...
+011Ctttt [Cttttttt ...] vvvvvvvv ...
+t: zig-zag varint containing delta-of-delta of the timestamp
+v: value encoding
 ~~~
 
-A packed group ({{packed}}) or a missing value ({{missing}}) MAY also
-follow the timestamp. Decoders MUST reject a block if the byte after the
-timestamp is not a value tag (i.e., bit 7 is not set).
+The interval is changed as for type C, and a sample with the timestamp
+`t[k-1] + d[k]` and the decoded value is added. Encoders use this token
+type for samples with changed interval and changed value, which allows
+only little compression.
+
+The value encoding is described in {{values}}. Decoders MUST reject a
+block if the byte after the delta-of-delta is not the start of a value
+encoding (i.e., bit 7 is not set).
 
 ## Value Encodings {#values}
 
-In scenarios B and D, the value is stored with one of
+In tokens of type B and D, the value is stored with one of
 the following encodings, depending on the value format from the header
 ({{value-format}}). All value encodings start with bit 7 set. The
 meaning of the remaining bits depends on the value format, e.g.,
@@ -755,13 +765,9 @@ group for the first delta, the previous sample within the group for the
 following deltas). After the group, the value of the 8th sample is the
 previous value for the next sample.
 
-A packed group MAY also follow a timestamp tag `011Ctttt`. In this case,
-the changed timestamp applies to the first sample of the group and the
-remaining 7 samples follow at the new constant interval:
-
-~~~
-011Ctttt [Cttttttt ...] 11bbbbbb pppppppp ...
-~~~
+A packed group MAY also be used in a token of type D. In this case, the
+changed interval applies to the first sample of the group and the
+remaining 7 samples follow at the new constant interval.
 
 The bit width is the number of bits needed for the largest zig-zag
 encoded delta of the group. The deltas are packed with the least
@@ -783,7 +789,7 @@ Packed groups can't contain missing values. The encoder decides for
 each group whether packing or encoding the samples individually needs
 less space. Typically, packing is beneficial if most samples of the
 group change, whereas unchanged values are stored more efficiently with
-RLE. Packed groups are only used for integers and Booleans.
+tokens of type A. Packed groups are only used for integers and Booleans.
 
 #### Booleans {#booleans}
 
@@ -816,7 +822,7 @@ contain zero bytes themselves, only leading and trailing zero bytes are
 omitted.
 
 At least one byte remains, as an XOR result of 0 (unchanged value) is
-stored with RLE instead. Therefore, the sum of leading and trailing zero
+stored with a token of type A or C instead. Therefore, the sum of leading and trailing zero
 bytes MUST be less than the size of the value (4 for float, 8 for
 double). Decoders MUST reject a block with a larger sum.
 
@@ -864,24 +870,13 @@ to the positions of the strings in the block instead of copying them.
 
 A sample may have a timestamp but no valid value, e.g., if a sensor
 could not be read. For integer and Boolean values, the single byte
-`0xFF` in place of a value marks the sample as missing ("NaN"). With a
-constant time interval, the sample is stored as
-
-~~~
-11111111
-~~~
-
-and with a changed time interval as
-
-~~~
-011Ctttt [Cttttttt ...] 11111111
-t: zig-zag varint containing delta-of-delta for timestamp
-~~~
+`0xFF` as value encoding marks the sample as missing ("NaN"), either as
+token of type B (only the byte `0xFF`) or after the delta-of-delta in a
+token of type D.
 
 A missing value does not change the stored previous value `v[k-1]`: the
-next valid value is stored as delta to the last valid value. RLE counts
-and the tag `010Ctttt` ("value unchanged") repeat the previous sample
-including its missing state, so a sensor outage of several samples
+next valid value is stored as delta to the last valid value. Tokens of
+type A and C keep the previous value including its missing state, so a sensor outage of several samples
 only needs a few bytes, e.g., `0xFF 0x05` for six consecutive missing
 samples at constant interval. The next valid value ends the missing
 state.
@@ -893,13 +888,14 @@ with a delta of 0 (`0x80`). Example for the values `5, missing, missing,
 ~~~
 10001010   value 5 (delta +5)
 11111111   value missing
-00000001   RLE 1: value still missing
+00000001   repetition 1: value still missing
 10000000   value 5 again (delta 0 to the last valid value)
-00000001   RLE 1: value unchanged
+00000001   repetition 1: value unchanged
 ~~~
 
-For valid values, a delta of 0 is equivalent to an RLE count of 1.
-Encoders SHOULD use RLE in this case, but decoders MUST accept both.
+For valid values, a delta of 0 is equivalent to a repetition count of 1.
+Encoders SHOULD use a token of type A in this case, but decoders MUST
+accept both.
 
 For strings, `0x80` is the empty string (length 0), which also serves as
 the missing value, i.e., an empty string and a missing string are
@@ -940,23 +936,22 @@ followed by the values of the next vector:
 v0[0] v1[0] ... vN-1[0] v0[1] v1[1] ... vN-1[1] v0[2] ...
 ~~~
 
-Each value is encoded with the same tags as for a single channel, with
-the following rules:
+Each value is encoded with the same token types as for a single
+channel, with the following rules:
 
 - Each channel has its own previous value `v[k-1]` in the encoding
   state. A delta (or XOR for floats) always refers to the previous value
   of the same channel, not to the previous value in the stream. Within
   one block, all channels share the same string table.
 - The timestamp and the time interval exist only once for all channels.
-  The tags with a changed timestamp (`010Ctttt` and `011Ctttt`) are only
-  allowed for the first channel and apply to the entire vector. Decoders
-  MUST reject a block with a timestamp tag at the position of another
+  Tokens of type C and D, which change the interval, are only allowed
+  for the first channel and apply to the entire vector. Decoders MUST
+  reject a block with a token of type C or D at the position of another
   channel.
-- All other tags refer to individual values, which are counted in the
-  order of the stream. RLE (`00Cnnnnn`) counts the number of subsequent
-  values in the stream which are unchanged, where each value is compared
-  with the previous value of its own channel (same as for deltas). An
-  RLE run MAY continue from one vector into the next one if the time
+- Tokens of type A and B refer to individual values, which are counted
+  in the order of the stream. A token of type A repeats the given number
+  of subsequent values in the stream, where each value is the previous
+  value of its own channel. A repetition MAY continue from one vector into the next one if the time
   interval is constant. A missing value (e.g., the marker `0xFF` for
   integers) only refers to the value of a single channel. A packed group
   contains 8 subsequent values of the stream, each with a delta to the
@@ -977,9 +972,9 @@ vector 3:  x = 5, ... (time interval changed by +1)
 
 10000110   x[0]: delta +3
 10000001   y[0]: delta -1
-00000011   RLE 3: z[0], x[1] and y[1] unchanged
+00000011   repetition 3: z[0], x[1] and y[1] unchanged
 10000010   z[1]: delta +1
-00000011   RLE 3: x[2], y[2] and z[2] unchanged
+00000011   repetition 3: x[2], y[2] and z[2] unchanged
 01100010   x[3]: time interval changed by +1, ...
 10000100   ... delta +2
 ~~~
@@ -1010,18 +1005,18 @@ don't overlap.
 
 The end of the data of a block is determined by the medium:
 
-- In files, the data is terminated by a byte `0x00` at the position of
-  the next tag, followed by a checksum (see {{files}}).
+- In files, the data is terminated by a byte `0x00` at the position
+  where the next token would start, followed by a checksum (see
+  {{files}}).
 - If sent over a network, the data ends with the end of the message
   payload (see {{network}}).
 
-The byte `0x00` may occur within the payload of a sample (e.g., in the
-bytes of a float, a string or a packed group). It only marks the end of
-the block at the position of a tag, which never contains `0x00`
-otherwise.
+The byte `0x00` may occur within a token (e.g., in the bytes of a float,
+a string or a packed group). It only marks the end of the block at the
+start of a token, where it can't occur otherwise.
 
 Decoders MUST reject a block which ends within the header or within a
-sample (except for incomplete blocks in files, see {{incomplete}}).
+token (except for incomplete blocks in files, see {{incomplete}}).
 
 ## Storage in Files {#files}
 
@@ -1058,10 +1053,9 @@ A reader processes a file as follows:
    immediately.
 2. Read the block header: the three fixed bytes, `StartTime` and the
    header extensions (if `E` is set).
-3. Read the tags of the data one after the other and decode each tag
-   together with its payload.
-4. If the byte at the position of a tag is `0x00`, the data of the block
-   is complete. The following 4 bytes contain the CRC.
+3. Decode the tokens of the data one after the other.
+4. If the byte at the start of the next token is `0x00`, the data of the
+   block is complete. The following 4 bytes contain the CRC.
 5. Check the CRC. The next byte is the first byte of the next block
    header (continue with step 2) or the end of the file.
 
@@ -1076,8 +1070,8 @@ subsequent byte position as a candidate for a block header:
 
 1. Check whether the header is plausible (e.g., format version 1, no
    invalid or reserved `ValueFmt`, no unknown critical extensions).
-2. Parse the block from this position up to the `0x00` byte at a tag
-   position and check the CRC.
+2. Parse the block from this position up to the `0x00` byte at the
+   start of a token and check the CRC.
 3. If the CRC is valid, continue reading the file normally after this
    block. Otherwise, continue with the next byte position.
 
@@ -1099,7 +1093,7 @@ unverified.
 
 If LiTS data is stored directly in flash memory without a file system,
 the length of the written data is not known and an incomplete block is
-followed by erased bytes (`0xFF`). As `0xFF` is a valid tag, readers
+followed by erased bytes (`0xFF`). As `0xFF` is a valid token (missing value), readers
 SHOULD ignore trailing `0xFF` bytes of an incomplete block before
 decoding it.
 
@@ -1110,7 +1104,7 @@ message contains exactly one complete block. The data of the block ends
 with the end of the payload, so neither the `0x00` byte nor the CRC are
 added. The integrity of the data is ensured by the network protocol. As
 the end of the block is given by the payload, a byte `0x00` at the
-position of a tag is invalid and decoders MUST reject the block.
+start of a token is invalid and decoders MUST reject the block.
 
 The magic bytes are not used, as the payload format is determined by
 the protocol (e.g., the CoAP Content-Format).
@@ -1138,8 +1132,8 @@ MUST be started if the local UTC offset changes (e.g., at DST changes),
 so that the `TimeZone` field of each block is valid for all of its
 samples.
 
-Before a block is finished, a pending RLE count MUST be written, so that
-the last samples in steady state are not lost.
+Before a block is finished, a pending repetition (token of type A) MUST
+be written, so that the last repeated samples are not lost.
 
 For vectors, a block MUST only be finished after a complete vector.
 
@@ -1152,8 +1146,8 @@ respective sections:
 - Unscaled integers SHOULD use `ValueFmt` `0x40` ({{value-format}}).
 - Critical extensions MUST be contained in every block, ancillary
   extensions MUST have the same value in all blocks ({{extensions}}).
-- Unchanged valid values SHOULD be stored with RLE instead of a delta
-  of 0 ({{missing}}).
+- Unchanged valid values SHOULD be stored with a token of type A instead
+  of a delta of 0 ({{missing}}).
 - Strings already in the string table SHOULD be referenced
   ({{strings}}).
 - NaN SHOULD use the canonical quiet NaN bit pattern ({{missing}}).
@@ -1174,24 +1168,24 @@ Decoders MUST reject a block with:
   minimum number of bytes ({{varint}})
 - a time interval of 0 or less for any sample except the first one
   ({{state}})
-- a byte after a timestamp tag `011Ctttt` which is not a value tag
-  ({{time-value}})
+- a token of type D whose delta-of-delta is not followed by a value
+  encoding ({{time-value}})
 - a Boolean delta which results in a value other than 0 or 1
   ({{booleans}})
 - a float with a sum of leading and trailing zero bytes which is not
   less than the size of the value ({{floats}})
 - a string which is not valid UTF-8 or a reference to a string number
   which is not in the string table ({{strings}})
-- a timestamp tag at the position of a channel other than the first
-  one, or an incomplete vector at the end ({{vectors}})
-- data which ends within the header or a sample ({{end-of-block}})
-- a byte `0x00` at the position of a tag in a network message
+- a token of type C or D at the position of a channel other than the
+  first one, or an incomplete vector at the end ({{vectors}})
+- data which ends within the header or a token ({{end-of-block}})
+- a byte `0x00` at the start of a token in a network message
   ({{network}})
 
 In addition, decoders:
 
 - MUST skip unknown ancillary extensions ({{extensions}})
-- MUST accept both a delta of 0 and an RLE count of 1 for unchanged
+- MUST accept both a delta of 0 and a repetition count of 1 for unchanged
   values ({{missing}})
 - MUST NOT assume that the blocks of a time series are sorted by time or
   non-overlapping ({{sequences}})
@@ -1206,7 +1200,8 @@ lengths (of strings, header extensions and float payloads) against the
 remaining data before accessing it, and limit varints to 10 bytes as
 required in {{varint}}.
 
-A single RLE count can describe up to 2^64 - 1 samples in only 10 bytes.
+A single token of type A can describe up to 2^64 - 1 samples in only 10
+bytes.
 Decoders which expand the samples into memory MUST limit the number of
 samples they accept per block or process the samples incrementally, so
 that a small block can't exhaust their memory. Similarly, the memory
@@ -1402,20 +1397,20 @@ implementation):
                 extension 0x01 (name), 11 bytes: "temperature"
 00              end of extension list
 
-ae 0e           t = 0:    value 231 (delta +231, zig-zag 462)
-50 4b           t = 600:  dd = +600 (zig-zag 1200), value unchanged
-01              t = 1200: RLE 1, interval and value unchanged
-84              t = 1800: value 233 (delta +2)
-ff              t = 2400: value missing
-81              t = 3000: value 232 (delta -1 to last valid value)
-58 25           t = 3900: dd = +300 (zig-zag 600), value unchanged
+ae 0e           B t = 0:    value 231 (delta +231, zig-zag 462)
+50 4b           C t = 600:  dd = +600 (zig-zag 1200), value unchanged
+01              A t = 1200: repetition 1
+84              B t = 1800: value 233 (delta +2)
+ff              B t = 2400: value missing
+81              B t = 3000: value 232 (delta -1 to last valid value)
+58 25           C t = 3900: dd = +300 (zig-zag 600), value unchanged
 
 00              end of block
 72 27 c1 98     CRC-32 0x98c12772 of the block (header and data)
 ~~~
 
 The first sample has a relative timestamp of 0, which is equal to the
-initial state (`dd = 0`), so it is stored without a timestamp tag. Its
+initial state (`dd = 0`), so it is stored as token of type B. Its
 value is stored as delta to the initial value 0. The second sample
 changes the interval from 0 to 600 s, which then stays constant until
 the last sample.
