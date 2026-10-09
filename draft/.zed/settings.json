@@ -1,0 +1,11 @@
+// Zed settings for the Internet-Draft
+//
+// The draft uses kramdown-rfc syntax (YAML header, attribute lists, {{...}} references), which
+// would be broken by the default Markdown formatter (Prettier).
+{
+  "languages": {
+    "Markdown": {
+      "format_on_save": "off",
+    },
+  },
+}
