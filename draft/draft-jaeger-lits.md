@@ -117,35 +117,36 @@ done by general-purpose formats like SenML {{RFC8428}} in CBOR
 algorithms reduce the size, but need more RAM and flash memory than
 available on small microcontrollers.
 
-LiTS exploits typical properties of measured time series to store them
-compactly with a simple byte-aligned encoding that can be implemented
-on microcontrollers with a few kB of RAM and less than 1 MB of flash
-memory. It is based on the following assumptions:
+LiTS (Lightweight Time Series) exploits typical properties of measured
+time series to store them compactly. It is based on the following
+assumptions about the data:
 
-- It is very probable that the time interval between data points is
-  similar or even constant.
+- The timestamps are strictly increasing, and the time interval between
+  samples is mostly constant or at least similar.
 - Values change only gradually, so the difference to the previous value
-  is typically small (delta encoding suitable).
-- The timestamps are strictly increasing.
+  is typically small.
+- Many values don't change at all for longer periods, e.g., states of
+  switches or counters which are not in use.
 
-The format follows these design concepts:
+Based on these assumptions, LiTS has the following design goals:
 
-- Run-length encoding (RLE) consumes almost no space for unchanged
-  values.
-- The format is 8-bit aligned for easier computation.
-- `0x00` marks the end of a block of data.
-- The data type of a time series is stored in the header of each block,
-  so each block can be decoded independently.
+- Compact: Timestamps and values are stored as the difference to the
+  previous sample, which needs only a few bits for typical data.
+  Consecutive samples without change are combined into a single count
+  (run-length encoding).
+- Simple: All data is byte-aligned and processed with integer
+  arithmetic, so that an encoder can be implemented on microcontrollers
+  with a few kB of RAM and less than 1 MB of flash memory.
+- Robust: The data is divided into blocks which describe their own data
+  format and can be decoded independently of each other (see
+  {{overview}}). If parts of the data are lost or corrupted, the
+  remaining blocks can still be decoded.
 
-Time series of integers can be compressed much more efficiently than
-floating point numbers, so floating point variables SHOULD be stored as
-scaled integers if possible (see {{value-format}}).
-
-A LiTS file or message contains the samples of exactly one time series.
-Multiple values sampled at the same time can be stored together as a
-vector ({{vectors}}). LiTS does not contain an index; the start time in
-each block header allows to find the blocks of a certain time range
-without decoding the data.
+A LiTS file or network message contains the samples of exactly one time
+series. Multiple values sampled at the same time, e.g., the three axes
+of an accelerometer, can be stored together as a vector ({{vectors}}).
+LiTS is a format for storage and transmission only. Querying or
+aggregating the data is left to the applications.
 
 ## Conventions and Terminology
 
@@ -175,7 +176,7 @@ This document uses the following terms:
 | Critical / ancillary extension | Header extension which is required / not required to decode the data |
 {: title="Terminology"}
 
-# Overview
+# Overview {#overview}
 
 The time-series data is divided into individual blocks. Each block has
 its own header describing the data format, followed by the encoded
@@ -444,6 +445,11 @@ scaling factor `2^x` or `10^x`.
 As an example, `0x7F` specifies a base-10 exponent of `-1`, so the
 scaling factor is `10^-1 = 0.1`. A temperature value of 23.1 degrees
 Celsius would be stored as `231`.
+
+Integers can be compressed much more efficiently than floating point
+numbers, whose bit patterns change in many bits even for small changes
+of the value. Therefore, floating point values SHOULD be stored as
+scaled integers if their resolution is known.
 
 Integers without scaling can be stored with either exponent 0 (`0x40` or
 `0x80`). Encoders SHOULD use `0x40`.
