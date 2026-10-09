@@ -633,7 +633,13 @@ start of a token and can be used as the end-of-block marker
 
 ### Value (B) {#value-only}
 
-The token consists only of a value encoding ({{values}}). It adds a
+~~~
+1vvvvvvv [vvvvvvvv ...]
+v: remaining bits of the value encoding
+~~~
+
+The token consists only of a value encoding ({{values}}), whose first
+bit is always set and serves as tag. It adds a
 sample at the previous interval, i.e., with the timestamp
 `t[k-1] + d[k-1]`, and the decoded value. A packed group ({{packed}})
 adds 8 samples. Encoders use this token type for samples at a constant
@@ -654,9 +660,9 @@ for samples with changed interval, but unchanged value.
 ### Interval and Value (D) {#time-value}
 
 ~~~
-011Ctttt [Cttttttt ...] vvvvvvvv ...
+011Ctttt [Cttttttt ...] 1vvvvvvv [vvvvvvvv ...]
 t: zig-zag varint containing delta-of-delta of the timestamp
-v: value encoding
+v: remaining bits of the value encoding
 ~~~
 
 The interval is changed as for type C, and a sample with the timestamp
