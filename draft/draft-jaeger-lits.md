@@ -413,17 +413,14 @@ base-10 exponent and other formats:
 
 | Code | Format |
 |------|--------|
-| `0x00` | invalid |
-| `0x01` | Boolean |
-| `0x02` | UTF-8 string {{RFC3629}} |
-| `0x03` | float (binary32 of {{IEEE754}}) |
-| `0x04` | double (binary64 of {{IEEE754}}) |
-| `0x05` - `0x3F` | reserved |
+| `0x0B` | Boolean |
+| `0x0C` | UTF-8 string {{RFC3629}} |
+| `0x0D` | double (binary64 of {{IEEE754}}) |
+| `0x0F` | float (binary32 of {{IEEE754}}) |
+| all others | reserved |
 {: #other-formats title="Other value formats"}
 
-Decoders MUST reject a block with an invalid or reserved value format.
-The value `0x00` is invalid, so that zero-initialized memory is
-rejected.
+Decoders MUST reject a block with a reserved value format.
 
 For integers, the actual value is the stored integer multiplied by the
 scaling factor `2^x` or `10^x`.
@@ -1003,7 +1000,7 @@ Instead, the reader searches for the next valid block by checking each
 subsequent byte position as a candidate for a block header:
 
 1. Check whether the header is plausible (e.g., format version 1, no
-   invalid or reserved `ValueFmt`, no unknown critical extensions).
+   reserved `ValueFmt`, no unknown critical extensions).
 2. Parse the block from this position up to the `0x00` byte at the
    start of a token and check the CRC.
 3. If the CRC is valid, continue reading the file normally after this
@@ -1175,10 +1172,10 @@ extensions defined in {{ancillary}} and {{critical}}.
 ## LiTS Value Formats
 
 IANA is requested to create a new registry "LiTS Value Formats" for the
-codes of the "other formats" in {{value-format}}. The codes `0x05` to
-`0x3F` are assigned with the registration procedure "Specification
+codes of the "other formats" in {{value-format}}. The reserved codes up
+to `0x3F` are assigned with the registration procedure "Specification
 Required" {{RFC8126}}. The initial contents are the codes defined in
-{{other-formats}}, with `0x00` marked as not available.
+{{other-formats}}.
 
 # Implementation Status
 
