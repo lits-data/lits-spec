@@ -253,6 +253,31 @@ decoding: n = (z >> 1) ^ -(z & 1)
 0 -> 0, -1 -> 1, 1 -> 2, -2 -> 3, 2 -> 4, ...
 ~~~
 
+## Varints in Tag Bytes {#tag-byte}
+
+Each encoded sample starts with a tag byte ({{sample-encoding}}). The tag
+occupies the most significant bits of this byte, the remaining lower
+bits contain the beginning of a varint:
+
+- In the tag byte, the most significant bit of the bits following the
+  tag is the continuation bit `C`. The remaining lower bits contain the
+  least significant bits of the varint.
+- If `C` is set, another byte follows. In all following bytes, bit 7 is
+  the continuation bit and bits 0-6 contain the next 7 bits of the
+  varint (same as a regular varint, see {{varint}}).
+
+The minimum-length rule for varints also applies to varints starting in
+the tag byte.
+
+Example: An integer delta of 32 is zig-zag encoded to 64
+(`0b10_00000`). With a tag of 2 bits, the lower 5 bits (`0`) are stored
+in the tag byte with the continuation bit set, the remaining bits (`2`)
+in the following byte:
+
+~~~
+10100000 00000010
+~~~
+
 ## Byte Order
 
 Multi-byte values with a fixed size (the bytes of floating point values
@@ -566,7 +591,7 @@ contained in every block where they apply. This keeps each block
 decodable on its own, e.g., if the blocks are sent as separate messages
 or if the first block of a file is corrupted.
 
-# Sample Encoding
+# Sample Encoding {#sample-encoding}
 
 ## Encoding State {#state}
 
@@ -619,68 +644,20 @@ Example for a series sampled every 10 s starting at the absolute time
 timestamps are `0, 10, 20, 30, ...` and the stored delta-of-deltas are
 `0, 10, 0, 0, ...`.
 
-## Tag Byte {#tag-byte}
+## Scenarios {#scenarios}
 
-Each encoded sample starts with a tag byte. The tag occupies the most
-significant bits of this byte, the remaining lower bits contain the
-beginning of a varint:
+Depending on whether the time interval is constant and the value is
+unchanged ({{state}}), each sample is stored in one of the following
+four scenarios A to D, starting with the most compact one.
 
-- In the tag byte, the most significant bit of the bits following the
-  tag is the continuation bit `C`. The remaining lower bits contain the
-  least significant bits of the varint.
-- If `C` is set, another byte follows. In all following bytes, bit 7 is
-  the continuation bit and bits 0-6 contain the next 7 bits of the
-  varint (same as a regular varint, see {{varint}}).
+### Steady State (A) {#rle}
 
-The minimum-length rule for varints also applies to varints starting in
-the tag byte.
-
-Example: An integer delta of 32 is zig-zag encoded to 64
-(`0b10_00000`). The lower 5 bits (`0`) are stored in the tag byte with
-the continuation bit set, the remaining bits (`2`) in the following
-byte:
+Consecutive samples at a constant time interval with unchanged values
+are combined into a single run-length (RLE) count:
 
 ~~~
-10100000 00000010
-~~~
-
-The meaning of a tag depends on the value format from the header.
-{{tags}} lists all tags with the number of payload bits in the tag byte
-and the range of values which can be stored without additional bytes.
-
-| Tag byte | Meaning | Value formats | Payload bits | Range | Section |
-|----------|---------|---------------|--------------|-------|---------|
-| `00000000` | end of block (files only) | all | - | - | {{end-of-block}} |
-| `00Cnnnnn` | RLE count | all | 5 | 1 to 31 | {{rle}} |
-| `010Ctttt` | time changed, value unchanged | all | 4 | -8 to 7 | {{time-only}} |
-| `011Ctttt` | time changed, value follows | all | 4 | -8 to 7 | {{time-value}} |
-| `10Cxxxxx` | value delta | integer, Boolean | 5 | -16 to 15 | {{integers}} |
-| `11bbbbbb` | packed group (b < 63) | integer, Boolean | 6 (fixed) | - | {{packed}} |
-| `11111111` | missing value | integer, Boolean | - | - | {{missing}} |
-| `1yyyzzzz` | XOR'ed value | float, double | 7 (fixed) | - | {{floats}} |
-| `10Cxxxxx` | string length | string | 5 | 0 to 31 | {{strings}} |
-| `11Cxxxxx` | string reference | string | 5 | 0 to 31 | {{strings}} |
-{: #tags title="Tags"}
-
-The value tags of all formats start with bit 7 set. This is no
-conflict, as the value format is known from the header.
-
-## Timestamps {#timestamps}
-
-Depending on whether the time interval is constant and the value
-unchanged, a sample is encoded in one of four ways:
-
-| | value unchanged | value changed |
-|-|-----------------|---------------|
-| interval constant | RLE count `00Cnnnnn` (least space-consuming) | value only (second-least space-consuming) |
-| interval changed | `010Ctttt` | `011Ctttt` followed by the value |
-{: title="Encoding of samples"}
-
-### Constant Interval, Value Unchanged (RLE) {#rle}
-
-~~~
-00Cnnnnn
-n: unsigned varint specifying number of subsequent same samples
+00Cnnnnn [Cnnnnnnn ...]
+n: unsigned varint containing the number of samples
 ~~~
 
 The count is always at least 1, so the byte `0x00` never occurs as a tag
@@ -689,32 +666,30 @@ count of 0 can't occur in a valid block: its minimal encoding is the
 end-of-block marker `0x00` and longer encodings (e.g., `0x20 0x00`) are
 rejected as non-minimal varints.
 
-RLE is used to store the number of same samples. This allows to store
-slowly changing values or simple Boolean on/off states very
-efficiently. Even strings like the commit hash of the firmware of a
-device can be stored as a time series, only consuming a few bytes for
-every "event" (change of firmware in this case).
+This allows to store slowly changing values or simple Boolean on/off
+states very efficiently. Even strings like the commit hash of the
+firmware of a device can be stored as a time series, only consuming a
+few bytes for every "event" (change of firmware in this case).
 
-### Constant Interval, Value Changed
+### Changed Value (B) {#value-only}
 
-The value is stored directly, without a timestamp tag, using the
-encoding of the value format (see {{integers}}, {{floats}} and
-{{strings}}).
+If the time interval is constant, but the value changed, only the value
+is stored, using the encoding of the value format ({{values}}).
 
-### Interval Changed, Value Unchanged {#time-only}
+### Changed Interval (C) {#time-only}
 
-In this case, only the delta-of-delta of the timestamp is stored:
+If the time interval changed, but the value is unchanged, only the
+delta-of-delta of the timestamp is stored:
 
 ~~~
 010Ctttt [Cttttttt ...]
 t: zig-zag varint containing delta-of-delta for timestamp
 ~~~
 
-### Interval Changed, Value Follows {#time-value}
+### Changed Interval and Value (D) {#time-value}
 
-This case allows only little compression. The delta-of-delta of the
-timestamp is followed by the value, encoded as in the constant interval
-case. For example for integers:
+This scenario allows only little compression. The delta-of-delta of the
+timestamp is followed by the value, encoded as in scenario B. For example for integers:
 
 ~~~
 011Ctttt [Cttttttt ...] 10Cxxxxx [Cxxxxxxx ...]
@@ -732,7 +707,16 @@ A packed group ({{packed}}) or a missing value ({{missing}}) MAY also
 follow the timestamp. Decoders MUST reject a block if the byte after the
 timestamp is not a value tag (i.e., bit 7 is not set).
 
-## Integer Values {#integers}
+## Value Encodings {#values}
+
+In scenarios B and D, the value is stored with one of
+the following encodings, depending on the value format from the header
+({{value-format}}). All value encodings start with bit 7 set. The
+meaning of the remaining bits depends on the value format, e.g.,
+`10Cxxxxx` is an integer delta for integers, but a string length for
+strings.
+
+### Integer Values {#integers}
 
 Integer values are stored as the delta to the previous value.
 
@@ -746,7 +730,7 @@ measurements it increases the magnitude of the stored numbers (the
 variance of the delta-of-delta of uncorrelated noise is three times the
 variance of the delta).
 
-### Packed Groups {#packed}
+#### Packed Groups {#packed}
 
 For noisy signals, most samples change, so each sample needs at least
 one byte with above encoding. To store such data more efficiently, the
@@ -801,14 +785,14 @@ less space. Typically, packing is beneficial if most samples of the
 group change, whereas unchanged values are stored more efficiently with
 RLE. Packed groups are only used for integers and Booleans.
 
-### Booleans {#booleans}
+#### Booleans {#booleans}
 
 Boolean values are stored like integers with `false = 0` and `true = 1`.
 So a change from `false` to `true` is stored as delta `+1` (`0x82`) and a
 change from `true` to `false` as delta `-1` (`0x81`). Decoders MUST
 reject a block if a delta results in a value other than 0 or 1.
 
-## Floating Point Values {#floats}
+### Floating Point Values {#floats}
 
 Floating point values are XOR'ed with the previous value (as in
 {{GORILLA}}, where the XOR is the floating-point equivalent of the
@@ -843,7 +827,7 @@ trailing zero byte, so it is stored as
 10010001 00110100 00010010
 ~~~
 
-## Strings {#strings}
+### Strings {#strings}
 
 For UTF-8 strings, the first byte(s) store the length of the string,
 followed by the actual string:
@@ -1155,7 +1139,7 @@ so that the `TimeZone` field of each block is valid for all of its
 samples.
 
 Before a block is finished, a pending RLE count MUST be written, so that
-the last unchanged samples are not lost.
+the last samples in steady state are not lost.
 
 For vectors, a block MUST only be finished after a complete vector.
 
