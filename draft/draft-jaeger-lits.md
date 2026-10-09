@@ -191,19 +191,7 @@ Header  = 3 fixed bytes, StartTime (varint), [header extensions]
 Token   = one of the token types A to D, identified by a tag
 ~~~
 
-The samples are encoded relative to their predecessor:
-
-- Timestamps are stored with delta-of-delta encoding: for data with a
-  constant sampling interval, the stored number is 0.
-- Values are stored as the difference (delta) to the previous value, or
-  as XOR with the previous value for floating point numbers.
-- Consecutive samples with a constant interval and an unchanged value
-  are combined into a single token with a repetition count.
-
-If stored in a file, each block has its own checksum, allowing to
-restore partial data from a corrupted file if some of the blocks are
-invalid. If sent over a network, each message contains one block (see
-{{framing}}). A complete annotated file is shown in {{example}}.
+A complete annotated file is shown in {{example}}.
 
 Note: The block size can be chosen during compression of the data
 depending on available memory, latency and reliability requirements. A
@@ -250,7 +238,7 @@ decoding: n = (z >> 1) ^ -(z & 1)
 0 -> 0, -1 -> 1, 1 -> 2, -2 -> 3, 2 -> 4, ...
 ~~~
 
-## Byte Order
+## Byte Order {#byte-order}
 
 Multi-byte values with a fixed size (the bytes of floating point values
 and the CRC) are stored in little-endian order (least significant byte
@@ -364,9 +352,11 @@ The timestamps of the samples within the block are always stored
 relative to `StartTime`, i.e., the actual timestamp of a sample is
 `StartTime + t[k]`. Encoders SHOULD use the timestamp of the first
 sample of the block as `StartTime`, so that the stored relative
-timestamps start at 0. Knowing the start of each block from its header
-also allows to find the blocks of a certain time range without decoding
-the data.
+timestamps start at 0.
+
+The relative timestamps and time intervals are signed 64-bit integers.
+If a timestamp is more than `2^63 - 1` after the `StartTime` of the
+current block, the encoder MUST start a new block.
 
 ## Time Zone (TimeZone) {#time-zone}
 
@@ -388,8 +378,7 @@ use (currently -12:00 to +14:00).
 
 The value -63 has the same meaning as the offset `-00:00` in
 {{Section 4.3 of RFC3339}}: the timestamps are in UTC, but the local
-offset is unknown. The values -64 and -63 are not needed for regular
-offsets, as they would correspond to -16:00 and -15:45. Note that UTC
+offset is unknown. Note that UTC
 (`0`) is a regular offset, meaning that the local time is UTC.
 
 For units from seconds up to hours, the offset is metadata that allows
@@ -399,8 +388,8 @@ midnight) and is needed to convert the period to UTC.
 
 A fixed offset can't describe daylight saving time (DST) changes. For
 units from seconds up to hours, the offset applies to the entire block
-and a new block MUST be started if the local offset changes (see
-{{encoder}}). For calendar units, a single block typically spans DST
+and a new block MUST be started if the local offset changes. For
+calendar units, a single block typically spans DST
 changes (e.g., monthly data for a year). In this case, the field
 contains the offset valid at `StartTime` and decoders MAY use it as an
 approximation when converting to UTC. The period indices themselves are
@@ -432,9 +421,9 @@ base-10 exponent and other formats:
 | `0x05` - `0x3F` | reserved |
 {: #other-formats title="Other value formats"}
 
-The value `0x00` is invalid, so that a header from zero-initialized
-memory is rejected. Decoders MUST reject a block with an invalid or
-reserved value format.
+Decoders MUST reject a block with an invalid or reserved value format.
+The value `0x00` is invalid, so that zero-initialized memory is
+rejected.
 
 For integers, the actual value is the stored integer multiplied by the
 scaling factor `2^x` or `10^x`.
@@ -487,15 +476,7 @@ v: value
 The list of extensions is terminated by a type byte `0x00` (without
 length and value).
 
-Bit 6 of the type marks an extension as *critical*. Critical extensions
-may change the encoding or the interpretation of the data (e.g., an
-additional scaling factor). Decoders MUST reject a block if it contains
-an unknown critical extension. All other extensions are *ancillary*:
-they contain metadata only and decoders MUST skip them if the type is
-unknown, using the length field.
-
-Bit 7 of the type marks an extension as application-specific. These
-types are not defined by this specification.
+The type determines the category of an extension:
 
 | Type | Category |
 |------|----------|
@@ -505,6 +486,13 @@ types are not defined by this specification.
 | `0x80` - `0xBF` | application-specific, ancillary |
 | `0xC0` - `0xFF` | application-specific, critical |
 {: title="Extension type ranges"}
+
+*Critical* extensions may change the encoding or the interpretation of
+the data (e.g., an additional scaling factor). Decoders MUST reject a
+block with an unknown critical extension. *Ancillary* extensions contain
+metadata only, and decoders MUST skip unknown ancillary extensions using
+the length field. Application-specific types are not defined by this
+specification.
 
 ### Ancillary Extensions {#ancillary}
 
@@ -567,11 +555,9 @@ or if the first block of a file is corrupted.
 
 ## Encoding State {#state}
 
-Timestamps are stored with delta-of-delta encoding (as in {{GORILLA}}).
-Integer values are stored as the difference (delta) to the previous
-value, floating point values as XOR with the previous value and strings
-either completely or as reference to a previous string. Encoder and
-decoder therefore keep the following state:
+Timestamps are stored with delta-of-delta encoding (as in {{GORILLA}}),
+values relative to the previous value. Encoder and decoder therefore
+keep the following state:
 
 - previous relative timestamp `t[k-1]` (relative to `StartTime` from the
   header)
@@ -595,10 +581,13 @@ of how it is encoded. Only tokens of type C and D change the interval,
 which then applies to all following samples until the next token of
 type C or D.
 
-As timestamps are strictly increasing within a block (see
-{{encoder}}), the time interval `d[k]` of every sample except the first
-one of the block is greater than 0. Decoders MUST reject a block with an
-interval of 0 or less.
+Timestamps MUST be strictly increasing within a block, i.e., the time
+interval `d[k]` of every sample except the first one of the block is
+greater than 0. Decoders MUST reject a block with an interval of 0 or
+less. If an encoder receives a sample with the same timestamp as the
+previous one, only the first sample is kept. If the timestamp is earlier
+than the previous one (e.g., after a correction of the real-time clock),
+the encoder MUST start a new block.
 
 At the beginning of each block, the complete state is set to zero
 (previous timestamp 0, previous interval 0, previous value 0 or all-zero
@@ -606,8 +595,7 @@ bit pattern for floats, empty string for strings). Hence, no special
 encoding is needed for the first sample: its timestamp is stored as
 delta-of-delta vs. 0, i.e., the relative timestamp itself (normally 0,
 see {{start-time}}), and its value is stored as delta vs. 0, i.e., the
-value itself. As the state is reset in every block, each block can be
-decoded independently of the others.
+value itself.
 
 Example for a series sampled every 10 s starting at the absolute time
 `1700000000`: the header contains `StartTime = 1700000000`, the relative
@@ -623,8 +611,7 @@ samples, see {{vectors}}.
 
 The type of a token is identified by the tag in the most significant
 bits of its first byte: `00` for type A, `1` for type B, `010` for type
-C and `011` for type D. The token types are described in the order of
-their space consumption, starting with the most compact one.
+C and `011` for type D.
 
 ### Repetition (A) {#repetition}
 
@@ -637,18 +624,12 @@ The previous sample is repeated `n` times at the previous interval,
 i.e., each repetition adds a sample with the timestamp
 `t[k-1] + d[k-1]` and the previous value, including its missing state
 ({{missing}}). Encoders use this token type for consecutive samples at
-a constant interval with unchanged value (run-length encoding).
-
-This allows to store slowly changing values or simple Boolean on/off
-states very efficiently. Even strings like the commit hash of the
-firmware of a device can be stored as a time series, only consuming a
-few bytes for every "event" (change of firmware in this case).
+a constant interval with unchanged value (run-length encoding). A
+pending repetition MUST be written before a block is finished.
 
 The count is always at least 1, so the byte `0x00` never occurs at the
 start of a token and can be used as the end-of-block marker
-({{end-of-block}}). A count of 0 can't occur in a valid block: its
-minimal encoding is the end-of-block marker `0x00` and longer encodings
-(e.g., `0x20 0x00`) are rejected as non-minimal varints.
+({{end-of-block}}).
 
 ### Value (B) {#value-only}
 
@@ -679,13 +660,12 @@ v: value encoding
 ~~~
 
 The interval is changed as for type C, and a sample with the timestamp
-`t[k-1] + d[k]` and the decoded value is added. Encoders use this token
-type for samples with changed interval and changed value, which allows
-only little compression.
+`t[k-1] + d[k]` and the decoded value ({{values}}) is added. Encoders
+use this token type for samples with changed interval and changed
+value.
 
-The value encoding is described in {{values}}. Decoders MUST reject a
-block if the byte after the delta-of-delta is not the start of a value
-encoding (i.e., bit 7 is not set).
+Decoders MUST reject a block if the byte after the delta-of-delta is
+not the start of a value encoding (i.e., bit 7 is not set).
 
 ## Value Encodings {#values}
 
@@ -753,13 +733,8 @@ is stored in 1 + 3 bytes:
 11000010 00001100 00111100 10010101
 ~~~
 
-Encoded individually, the same samples would need 8 bytes.
-
-Packed groups can't contain missing values. The encoder decides for
-each group whether packing or encoding the samples individually needs
-less space. Typically, packing is beneficial if most samples of the
-group change, whereas unchanged values are stored more efficiently with
-tokens of type A. Packed groups are only used for integers and Booleans.
+Packed groups can't contain missing values. Whether samples are packed
+or encoded individually is up to the encoder.
 
 #### Booleans {#booleans}
 
@@ -786,15 +761,13 @@ For the XOR operation, the {{IEEE754}} bit pattern of the value is
 interpreted as an unsigned integer (32 bit for float, 64 bit for
 double). Leading zero bytes are the most significant bytes of this
 integer, trailing zero bytes the least significant bytes. The remaining
-bytes are stored in little-endian order (least significant byte first),
-independent of the byte order of the machine. The remaining bytes may
-contain zero bytes themselves, only leading and trailing zero bytes are
-omitted.
+bytes are stored in little-endian order ({{byte-order}}).
 
 At least one byte remains, as an XOR result of 0 (unchanged value) is
-stored with a token of type A or C instead. Therefore, the sum of leading and trailing zero
-bytes MUST be less than the size of the value (4 for float, 8 for
-double). Decoders MUST reject a block with a larger sum.
+stored with a token of type A or C instead. Therefore, the sum of
+leading and trailing zero bytes MUST be less than the size of the value
+(4 for float, 8 for double). Decoders MUST reject a block with a larger
+sum.
 
 Example: The XOR result `0x00123400` of two floats has 1 leading and 1
 trailing zero byte, so it is stored as
@@ -845,11 +818,9 @@ token of type B (only the byte `0xFF`) or after the delta-of-delta in a
 token of type D.
 
 A missing value does not change the stored previous value `v[k-1]`: the
-next valid value is stored as delta to the last valid value. Tokens of
-type A and C keep the previous value including its missing state, so a sensor outage of several samples
-only needs a few bytes, e.g., `0xFF 0x05` for six consecutive missing
-samples at constant interval. The next valid value ends the missing
-state.
+next valid value is stored as delta to the last valid value and ends
+the missing state. A sensor outage needs only a few bytes, e.g.,
+`0xFF 0x05` for six consecutive missing samples at constant interval.
 
 If the next valid value is equal to the last valid value, it is stored
 with a delta of 0 (`0x80`). Example for the values `5, missing, missing,
@@ -896,8 +867,7 @@ efficiency of run-length encoding in a vector.
 The number of channels `N` is specified with the critical header
 extension `0x40` ({{critical}}). Without this extension, a block
 contains a single channel (`N = 1`), as described in the previous
-sections. The extension is only used for `N >= 2`. All channels have the
-same value format and scaling factor.
+sections. All channels have the same value format and scaling factor.
 
 The values of a vector are stored in the order of the channels,
 followed by the values of the next vector:
@@ -921,9 +891,8 @@ channel, with the following rules:
 - Tokens of type A and B refer to individual values, which are counted
   in the order of the stream. A token of type A repeats the given number
   of subsequent values in the stream, where each value is the previous
-  value of its own channel. A repetition MAY continue from one vector into the next one if the time
-  interval is constant. A missing value (e.g., the marker `0xFF` for
-  integers) only refers to the value of a single channel. A packed group
+  value of its own channel. A repetition MAY continue from one vector
+  into the next one if the time interval is constant. A packed group
   contains 8 subsequent values of the stream, each with a delta to the
   previous value of its own channel, and MAY also span multiple vectors
   (at constant time interval).
@@ -964,7 +933,7 @@ all blocks of a time series.
 
 Timestamps are strictly increasing within a block, but not necessarily
 across blocks. If the clock of the device goes backwards, a new block is
-started (see {{encoder}}) and its `StartTime` may be earlier than the
+started (see {{state}}) and its `StartTime` may be earlier than the
 last timestamp of the previous block. Readers MUST NOT assume that the
 blocks of a time series are sorted by time or that their time ranges
 don't overlap.
@@ -993,27 +962,16 @@ token (except for incomplete blocks in files, see {{incomplete}}).
 The file name SHOULD end with `.lits` and contain the name of the time
 series, e.g., `node-id/BatVoltage_V.lits`.
 
-A file contains the magic bytes, followed by one or more blocks of the
-same time series:
+A file contains the magic bytes "LiTS" (`4c 69 54 53`), followed by one
+or more blocks of the same time series:
 
 ~~~
 "LiTS" [header | data | 0x00 | CRC] [header | data | 0x00 | CRC] ...
 ~~~
 
-Each block ends with a byte `0x00` followed by a CRC-32 checksum (the
-32-bit frame check sequence of {{ISO3309}}, as used in Ethernet, ZIP and
-PNG) of the block data incl. the block header, but without the ending
-zero byte. The checksum is stored in little-endian byte order.
-
-### Magic Bytes
-
-~~~
-4c 69 54 53 = "LiTS"
-~~~
-
-The magic bytes are only used for files and not if the LiTS data is
-wrapped in the payload of other protocols where the payload format is
-determined by other means.
+The CRC is a CRC-32 checksum (the 32-bit frame check sequence of
+{{ISO3309}}, as used in Ethernet, ZIP and PNG) of the block header and
+data without the ending zero byte, stored in little-endian byte order.
 
 ### Reading a File
 
@@ -1033,7 +991,7 @@ A reader processes a file as follows:
 
 If a block is corrupted (i.e., the CRC check fails or the block can't be
 parsed), its data MUST be discarded. As the byte `0x00` may also occur
-within the payload of a sample, the end of a corrupted block and the
+within a token, the end of a corrupted block and the
 start of the next block can't be found reliably by searching for `0x00`.
 Instead, the reader searches for the next valid block by checking each
 subsequent byte position as a candidate for a block header:
@@ -1052,9 +1010,7 @@ valid blocks after the corrupted one can be recovered.
 ### End of Written Data and Incomplete Blocks {#incomplete}
 
 If the byte at the position of a block header is `0xFF`, the reader has
-reached the end of the written data (e.g., erased flash memory). As the
-format versions 0 and 7 are reserved, a block header never starts with
-`0xFF`.
+reached the end of the written data (e.g., erased flash memory).
 
 If a file ends without the `0x00` byte and CRC of the last block (e.g.,
 due to a power loss while writing), the last block is incomplete.
@@ -1063,9 +1019,9 @@ unverified.
 
 If LiTS data is stored directly in flash memory without a file system,
 the length of the written data is not known and an incomplete block is
-followed by erased bytes (`0xFF`). As `0xFF` is a valid token (missing value), readers
-SHOULD ignore trailing `0xFF` bytes of an incomplete block before
-decoding it.
+followed by erased bytes (`0xFF`). As `0xFF` is a valid token (missing
+value), readers SHOULD ignore trailing `0xFF` bytes of an incomplete
+block before decoding it.
 
 ## Transmission over Networks {#network}
 
@@ -1079,89 +1035,6 @@ start of a token is invalid and decoders MUST reject the block.
 The magic bytes are not used, as the payload format is determined by
 the protocol (e.g., the CoAP Content-Format).
 
-# Encoder Requirements {#encoder}
-
-If a value with the same timestamp is received more than once, only the
-first value is kept and following values are discarded.
-
-Note: Keeping the first value is easier to implement than keeping the
-last one.
-
-Timestamps MUST be strictly increasing, i.e., each timestamp MUST be
-greater than the previous one. If the clock of the device goes
-backwards (e.g., after a time synchronization or a correction of the
-real-time clock), the encoder MUST finish the current block and start a
-new one.
-
-The timestamps relative to `StartTime` and the time intervals are
-signed 64-bit integers. If a timestamp is more than `2^63 - 1` after the
-`StartTime` of the current block, the encoder MUST start a new block.
-
-For absolute timestamps in units from seconds up to hours, a new block
-MUST be started if the local UTC offset changes (e.g., at DST changes),
-so that the `TimeZone` field of each block is valid for all of its
-samples.
-
-Before a block is finished, a pending repetition (token of type A) MUST
-be written, so that the last repeated samples are not lost.
-
-For vectors, a block MUST only be finished after a complete vector.
-
-Further requirements and recommendations for encoders are given in the
-respective sections:
-
-- Varints MUST use the minimum number of bytes ({{varint}}).
-- `StartTime` SHOULD be the timestamp of the first sample
-  ({{start-time}}).
-- Unscaled integers SHOULD use `ValueFmt` `0x40` ({{value-format}}).
-- Critical extensions MUST be contained in every block, ancillary
-  extensions MUST have the same value in all blocks ({{extensions}}).
-- Unchanged valid values SHOULD be stored with a token of type A instead
-  of a delta of 0 ({{missing}}).
-- Strings already in the string table SHOULD be referenced
-  ({{strings}}).
-- NaN SHOULD use the canonical quiet NaN bit pattern ({{missing}}).
-
-# Decoder Requirements {#decoder}
-
-The following list summarizes the requirements for decoders, which are
-specified in the respective sections.
-
-Decoders MUST reject a block with:
-
-- a format version other than 1 ({{version}})
-- an invalid or reserved `ValueFmt` ({{value-format}})
-- an unknown critical extension ({{extensions}})
-- a channel count of 0 or 1 or an invalid value of the channel count
-  extension ({{critical}})
-- a varint which does not fit into 64 bits or is not encoded with the
-  minimum number of bytes ({{varint}})
-- a time interval of 0 or less for any sample except the first one
-  ({{state}})
-- a token of type D whose delta-of-delta is not followed by a value
-  encoding ({{time-value}})
-- a Boolean delta which results in a value other than 0 or 1
-  ({{booleans}})
-- a float with a sum of leading and trailing zero bytes which is not
-  less than the size of the value ({{floats}})
-- a string which is not valid UTF-8 or a reference to a string number
-  which is not in the string table ({{strings}})
-- a token of type C or D at the position of a channel other than the
-  first one, or an incomplete vector at the end ({{vectors}})
-- data which ends within the header or a token ({{end-of-block}})
-- a byte `0x00` at the start of a token in a network message
-  ({{network}})
-
-In addition, decoders:
-
-- MUST skip unknown ancillary extensions ({{extensions}})
-- MUST accept both a delta of 0 and a repetition count of 1 for unchanged
-  values ({{missing}})
-- MUST NOT assume that the blocks of a time series are sorted by time or
-  non-overlapping ({{sequences}})
-- MUST discard the data of corrupted blocks and MUST treat the samples
-  of an incomplete last block as unverified ({{files}})
-
 # Security Considerations
 
 LiTS data is typically received from remote devices or read from files
@@ -1171,10 +1044,9 @@ remaining data before accessing it, and limit varints to 10 bytes as
 required in {{varint}}.
 
 A single token of type A can describe up to 2^64 - 1 samples in only 10
-bytes.
-Decoders which expand the samples into memory MUST limit the number of
-samples they accept per block or process the samples incrementally, so
-that a small block can't exhaust their memory. Similarly, the memory
+bytes. Decoders which expand the samples into memory MUST limit the
+number of samples they accept per block or process the samples
+incrementally, so that a small block can't exhaust their memory. Similarly, the memory
 needed for the string table is bounded by the block size (see
 {{strings}}), so decoders SHOULD limit the accepted block size to what
 they can process.
