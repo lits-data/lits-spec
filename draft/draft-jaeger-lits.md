@@ -220,24 +220,20 @@ data.
 
 ## Varint {#varint}
 
-Unsigned integers of variable size are stored as varints in the same
-way as in Protocol Buffers {{PROTOBUF}}: each byte contains 7 bits of
-the integer, least significant group first, and bit 7 is the
-continuation bit (set if another byte follows).
+Unsigned integers of variable size are stored as varints as in Protocol
+Buffers {{PROTOBUF}}: each byte contains 7 bits of the integer, least
+significant group first, and bit 7 (`C`) is set if another byte follows.
 
-Varints MUST always be encoded with the minimum number of bytes (i.e.,
-the last byte MUST NOT have all payload bits zero, except if the entire
-varint is a single byte). This guarantees that each value has exactly
-one encoding and that the special single-byte codes described below are
-unambiguous. Decoders MUST reject a block with a varint which is not
-encoded with the minimum number of bytes.
+In tokens ({{tokens}}), a varint can also start in the first byte after
+the tag. The first byte then contains only the bits below the tag, the
+highest of them being `C`. For example, `10Cxxxxx` stores 5 bits of the
+varint in the first byte and 7 bits in each following byte.
 
-All varints in this specification contain unsigned 64-bit integers, so
-a varint has at most 10 bytes. Decoders MUST reject a block with a
-varint that does not fit into 64 bits.
-
-Within tokens, a varint can also start in the first byte, after the
-tag, see {{tag-byte}}.
+Varints MUST be encoded with the minimum number of bytes, i.e., the last
+byte MUST NOT have all payload bits zero unless it is the only byte, so
+that each value has exactly one encoding. Varints contain unsigned
+64-bit integers and have at most 10 bytes. Decoders MUST reject a block
+with a varint which is not minimal or doesn't fit into 64 bits.
 
 ## Zig-zag Encoding {#zigzag}
 
@@ -252,32 +248,6 @@ encoding: z = (n << 1) ^ (n >> 63)
 decoding: n = (z >> 1) ^ -(z & 1)
 
 0 -> 0, -1 -> 1, 1 -> 2, -2 -> 3, 2 -> 4, ...
-~~~
-
-## Varints after a Tag {#tag-byte}
-
-The first byte of a token starts with a tag in its most significant
-bits, which identifies the token type ({{tokens}}). If the token
-contains a varint, its beginning is stored in the remaining lower bits
-of this byte:
-
-- The most significant bit of the bits following the tag is the
-  continuation bit `C`. The remaining lower bits contain the least
-  significant bits of the varint.
-- If `C` is set, another byte follows. In all following bytes, bit 7 is
-  the continuation bit and bits 0-6 contain the next 7 bits of the
-  varint (same as a regular varint, see {{varint}}).
-
-The minimum-length rule for varints also applies to varints starting
-after a tag.
-
-Example: An integer delta of 32 is zig-zag encoded to 64
-(`0b10_00000`). With a tag of 2 bits, the lower 5 bits (`0`) are stored
-in the first byte with the continuation bit set, the remaining bits
-(`2`) in the following byte:
-
-~~~
-10100000 00000010
 ~~~
 
 ## Byte Order
