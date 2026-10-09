@@ -400,25 +400,18 @@ database {{RFC6557}} (e.g., `Europe/Berlin`).
 
 ## Value Format (ValueFmt) {#value-format}
 
-The value format is specified by the `ValueFmt` byte. The most
-significant bits select between scaled integers with a base-2 or a
-base-10 exponent and other formats:
+The value format is specified by the `ValueFmt` byte:
 
 | Bits | Format |
 |------|--------|
 | `1xxxxxxx` | integer, x: base-2 exponent (7-bit two's complement, -64 to 63) |
 | `01xxxxxx` | integer, x: base-10 exponent (6-bit two's complement, -32 to 31) |
-| `00xxxxxx` | other formats, x: format according to {{other-formats}} |
-{: title="Value format classes"}
-
-| Code | Format |
-|------|--------|
-| `0x0B` | Boolean |
-| `0x0C` | UTF-8 string {{RFC3629}} |
-| `0x0D` | double (binary64 of {{IEEE754}}) |
-| `0x0F` | float (binary32 of {{IEEE754}}) |
+| `00001011` | Boolean (`0x0B`) |
+| `00001100` | UTF-8 string {{RFC3629}} (`0x0C`) |
+| `00001101` | double, binary64 of {{IEEE754}} (`0x0D`) |
+| `00001111` | float, binary32 of {{IEEE754}} (`0x0F`) |
 | all others | reserved |
-{: #other-formats title="Other value formats"}
+{: title="Value formats"}
 
 Decoders MUST reject a block with a reserved value format.
 
@@ -1172,10 +1165,10 @@ extensions defined in {{ancillary}} and {{critical}}.
 ## LiTS Value Formats
 
 IANA is requested to create a new registry "LiTS Value Formats" for the
-codes of the "other formats" in {{value-format}}. The reserved codes up
-to `0x3F` are assigned with the registration procedure "Specification
-Required" {{RFC8126}}. The initial contents are the codes defined in
-{{other-formats}}.
+codes `0x00` to `0x3F` of the `ValueFmt` field ({{value-format}}). The
+reserved codes are assigned with the registration procedure
+"Specification Required" {{RFC8126}}. The initial contents are the
+Boolean, UTF-8 string, double and float formats.
 
 # Implementation Status
 
