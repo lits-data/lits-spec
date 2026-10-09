@@ -413,7 +413,8 @@ The value format is specified by the `ValueFmt` byte:
 | all others | reserved |
 {: title="Value formats"}
 
-Decoders MUST reject a block with a reserved value format.
+Decoders MUST reject a block with a reserved value format. Reserved
+value formats may be defined by future updates of this specification.
 
 For integers, the actual value is the stored integer multiplied by the
 scaling factor `2^x` or `10^x`.
@@ -1161,14 +1162,6 @@ with the following registration procedures {{RFC8126}}:
 Each entry contains the type, its category (ancillary or critical), a
 description of the value and a reference. The initial contents are the
 extensions defined in {{ancillary}} and {{critical}}.
-
-## LiTS Value Formats
-
-IANA is requested to create a new registry "LiTS Value Formats" for the
-codes `0x00` to `0x3F` of the `ValueFmt` field ({{value-format}}). The
-reserved codes are assigned with the registration procedure
-"Specification Required" {{RFC8126}}. The initial contents are the
-Boolean, UTF-8 string, double and float formats.
 
 # Implementation Status
 
