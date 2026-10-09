@@ -421,7 +421,8 @@ The value format is specified by the `ValueFmt` byte:
 | `00001110` | float, binary32 of {{IEEE754}} (`0x0E`) |
 | `00001111` | double, binary64 of {{IEEE754}} (`0x0F`) |
 | `00010000` | UTF-8 string {{RFC3629}} (`0x10`) |
-| `00010001` - `00111111` | reserved (`0x11` - `0x3F`) |
+| `00010001` | binary data (`0x11`) |
+| `00010010` - `00111111` | reserved (`0x12` - `0x3F`) |
 | `01xxxxxx` | scaled integer, x: base-10 exponent (6-bit two's complement, -32 to 31, except 0) |
 | `1xxxxxxx` | scaled integer, x: base-2 exponent (7-bit two's complement, -64 to 63, except 0) |
 {: title="Value formats"}
@@ -802,10 +803,11 @@ trailing zero byte, so it is stored as
 10010001 00110100 00010010
 ~~~
 
-### Strings {#strings}
+### Strings and Binary Data {#strings}
 
-For UTF-8 strings, the first byte(s) store the length of the string,
-followed by the actual string:
+UTF-8 strings and binary data (opaque bytes) are encoded identically
+and are both referred to as strings below. The first byte(s) store the
+length of the string, followed by its bytes:
 
 ~~~
 10Cxxxxx [Cxxxxxxx ...] ssssssss ...
@@ -826,9 +828,9 @@ in a single byte.
 x: unsigned varint containing above mentioned string number
 ~~~
 
-Decoders MUST reject a block with a string which is not valid UTF-8 or
-with a reference to a number which is not yet contained in the string
-table.
+Decoders MUST reject a block with a string of the UTF-8 string format
+which is not valid UTF-8, or with a reference to a number which is not
+yet contained in the string table.
 
 Note: The size of the string table is not limited explicitly, but it is
 bounded by the block size, as each entry needs at least 2 bytes in the
@@ -868,11 +870,11 @@ count of 1.
 Encoders SHOULD use a token of type A in this case, but decoders MUST
 accept both.
 
-For strings, `0x80` is the empty string (length 0), which also serves as
-the missing value, i.e., an empty string and a missing string are
-considered the same. As the string state is reset to the empty string
-at the beginning of each block, a block starts in the missing state for
-strings.
+For strings and binary data, `0x80` is the empty string (length 0),
+which also serves as the missing value, i.e., an empty string and a
+missing string are considered the same. As the string state is reset to
+the empty string at the beginning of each block, a block starts in the
+missing state for strings.
 
 Floating point values use the native {{IEEE754}} NaN instead of the
 `0xFF` marker. Encoders SHOULD always use the canonical quiet NaN bit
