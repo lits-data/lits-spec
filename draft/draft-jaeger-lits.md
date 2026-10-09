@@ -404,24 +404,35 @@ The value format is specified by the `ValueFmt` byte:
 
 | Bits | Format |
 |------|--------|
-| `1xxxxxxx` | integer, x: base-2 exponent (7-bit two's complement, -64 to 63) |
-| `01xxxxxx` | integer, x: base-10 exponent (6-bit two's complement, -32 to 31) |
-| `00000001` | bit field, 8 bits (`0x01`) |
-| `00000010` | bit field, 16 bits (`0x02`) |
-| `00000100` | bit field, 32 bits (`0x04`) |
-| `00001000` | bit field, 64 bits (`0x08`) |
-| `00001011` | Boolean (`0x0B`) |
-| `00001100` | UTF-8 string {{RFC3629}} (`0x0C`) |
-| `00001101` | double, binary64 of {{IEEE754}} (`0x0D`) |
-| `00001111` | float, binary32 of {{IEEE754}} (`0x0F`) |
-| all others | reserved |
+| `00000000` | unsigned integer, 8 bits (`0x00`) |
+| `00000001` | unsigned integer, 16 bits (`0x01`) |
+| `00000010` | unsigned integer, 32 bits (`0x02`) |
+| `00000011` | unsigned integer, 64 bits (`0x03`) |
+| `00000100` | signed integer, 8 bits (`0x04`) |
+| `00000101` | signed integer, 16 bits (`0x05`) |
+| `00000110` | signed integer, 32 bits (`0x06`) |
+| `00000111` | signed integer, 64 bits (`0x07`) |
+| `00001000` | bit field, 8 bits (`0x08`) |
+| `00001001` | bit field, 16 bits (`0x09`) |
+| `00001010` | bit field, 32 bits (`0x0A`) |
+| `00001011` | bit field, 64 bits (`0x0B`) |
+| `00001100` | Boolean (`0x0C`) |
+| `00001101` | reserved (`0x0D`) |
+| `00001110` | float, binary32 of {{IEEE754}} (`0x0E`) |
+| `00001111` | double, binary64 of {{IEEE754}} (`0x0F`) |
+| `00010000` | UTF-8 string {{RFC3629}} (`0x10`) |
+| `00010001` - `00111111` | reserved (`0x11` - `0x3F`) |
+| `01xxxxxx` | scaled integer, x: base-10 exponent (6-bit two's complement, -32 to 31, except 0) |
+| `1xxxxxxx` | scaled integer, x: base-2 exponent (7-bit two's complement, -64 to 63, except 0) |
 {: title="Value formats"}
 
-Decoders MUST reject a block with a reserved value format. Reserved
-value formats may be defined by future updates of this specification.
+Decoders MUST reject a block with a reserved value format or a scaled
+integer with an exponent of 0. Reserved value formats may be defined by
+future updates of this specification.
 
-For integers, the actual value is the stored integer multiplied by the
-scaling factor `2^x` or `10^x`.
+For scaled integers, the actual value is the stored integer multiplied
+by the scaling factor `2^x` or `10^x`. Integers without scaling are
+stored with the unsigned or signed integer formats.
 
 As an example, `0x7F` specifies a base-10 exponent of `-1`, so the
 scaling factor is `10^-1 = 0.1`. A temperature value of 23.1 degrees
@@ -432,22 +443,27 @@ numbers, whose bit patterns change in many bits even for small changes
 of the value. Therefore, floating point values SHOULD be stored as
 scaled integers if their resolution is known.
 
-Integers without scaling can be stored with either exponent 0 (`0x40` or
-`0x80`). Encoders SHOULD use `0x40`.
+Scaled integers are signed 64-bit integers, the other integer formats
+have a size of `n` bytes as given in the table. Integer deltas are
+calculated with two's complement wrap-around arithmetic modulo `2^b`,
+with `b = 64` for scaled integers and `b = 8n` for the other integer
+formats: the encoder calculates `delta = v[k] - v[k-1]` modulo `2^b` and
+interprets the result as signed `b`-bit integer, the decoder calculates
+`v[k] = v[k-1] + delta` modulo `2^b` and interprets the result as signed
+or unsigned integer according to the value format. This way, each delta
+fits into a signed 64-bit integer, which is then zig-zag encoded into
+an unsigned 64-bit integer (varint with at most 10 bytes), and the
+decoder still restores the exact value. Values outside the range of the
+value format can't be stored.
 
-The integer values are signed 64-bit integers. The exact difference of
-two such values may need 65 bits, so deltas are calculated with two's
-complement wrap-around arithmetic (modulo 2^64): the encoder calculates
-`delta = v[k] - v[k-1]` and the decoder `v[k] = v[k-1] + delta`, both
-truncated to 64 bits. This way, each delta fits into a signed 64-bit
-integer, which is then zig-zag encoded into an unsigned 64-bit integer
-(varint with at most 10 bytes), and the decoder still restores the
-exact value.
+Example: For scaled integers with `v[k-1] = -2^63` and
+`v[k] = 2^63 - 1`, the exact difference `2^64 - 1` wraps around to the
+delta `-1` (zig-zag encoded `1`, stored in a single byte). The decoder
+calculates `-2^63 + (-1)`, which wraps around to `2^63 - 1`.
 
-Example: For `v[k-1] = -2^63` and `v[k] = 2^63 - 1`, the exact difference
-`2^64 - 1` wraps around to the delta `-1` (zig-zag encoded `1`, stored in
-a single byte). The decoder calculates `-2^63 + (-1)`, which wraps
-around to `2^63 - 1`.
+Example: A 16-bit unsigned counter which wraps around from `65534` to
+`2` is stored with the delta `+4`, as `2 - 65534 = -65532` is `4` modulo
+`2^16`.
 
 Note: The base-2 exponent allows to store values of sensors with a
 binary resolution without increasing the stored numbers. For example, a
