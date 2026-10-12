@@ -404,25 +404,25 @@ The value format is specified by the `ValueFmt` byte:
 
 | Bits | Format |
 |------|--------|
-| `00000000` | unsigned integer, 8 bits (`0x00`) |
-| `00000001` | unsigned integer, 16 bits (`0x01`) |
-| `00000010` | unsigned integer, 32 bits (`0x02`) |
-| `00000011` | unsigned integer, 64 bits (`0x03`) |
-| `00000100` | signed integer, 8 bits (`0x04`) |
-| `00000101` | signed integer, 16 bits (`0x05`) |
-| `00000110` | signed integer, 32 bits (`0x06`) |
-| `00000111` | signed integer, 64 bits (`0x07`) |
-| `00001000` | bit field, 8 bits (`0x08`) |
-| `00001001` | bit field, 16 bits (`0x09`) |
-| `00001010` | bit field, 32 bits (`0x0A`) |
-| `00001011` | bit field, 64 bits (`0x0B`) |
-| `00001100` | Boolean (`0x0C`) |
-| `00001101` | reserved (`0x0D`) |
-| `00001110` | float, binary32 of {{IEEE754}} (`0x0E`) |
-| `00001111` | double, binary64 of {{IEEE754}} (`0x0F`) |
-| `00010000` | UTF-8 string {{RFC3629}} (`0x10`) |
-| `00010001` | binary data (`0x11`) |
-| `00010010` - `00111111` | reserved (`0x12` - `0x3F`) |
+| `00000000` (`0x00`) | unsigned integer, 8 bits |
+| `00000001` (`0x01`) | unsigned integer, 16 bits |
+| `00000010` (`0x02`) | unsigned integer, 32 bits |
+| `00000011` (`0x03`) | unsigned integer, 64 bits |
+| `00000100` (`0x04`) | signed integer, 8 bits |
+| `00000101` (`0x05`) | signed integer, 16 bits |
+| `00000110` (`0x06`) | signed integer, 32 bits |
+| `00000111` (`0x07`) | signed integer, 64 bits |
+| `00001000` (`0x08`) | bit field, 8 bits |
+| `00001001` (`0x09`) | bit field, 16 bits |
+| `00001010` (`0x0A`) | bit field, 32 bits |
+| `00001011` (`0x0B`) | bit field, 64 bits |
+| `00001100` (`0x0C`) | Boolean |
+| `00001101` (`0x0D`) | reserved |
+| `00001110` (`0x0E`) | float, binary32 of {{IEEE754}} |
+| `00001111` (`0x0F`) | double, binary64 of {{IEEE754}} |
+| `00010000` (`0x10`) | UTF-8 string {{RFC3629}} |
+| `00010001` (`0x11`) | binary data |
+| `00010010` - `00111111` (`0x12` - `0x3F`) | reserved |
 | `01xxxxxx` | scaled integer, x: base-10 exponent (6-bit two's complement, -32 to 31, except 0) |
 | `1xxxxxxx` | scaled integer, x: base-2 exponent (7-bit two's complement, -64 to 63, except 0) |
 {: title="Value formats"}
