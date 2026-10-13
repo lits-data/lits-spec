@@ -282,9 +282,10 @@ timestamp of the block and optional header extensions:
 The version of this specification is 1 (encoded as `0b001`). Decoders
 MUST reject a block with a different version.
 
-The versions 0 and 7 are reserved and will not be used. This way, the
-first byte of a block is never `0x00` or `0xFF`, so that zero-initialized
-memory or erased flash can't be mistaken for a block.
+The version 0 is reserved and will not be used. Together with the unused
+`TimeUnit` code `0x1F` ({{time-unit}}), the first byte of a block is
+never `0x00` or `0xFF`, so that zero-initialized memory or erased flash
+can't be mistaken for a block.
 
 ## Time Unit (TimeUnit) {#time-unit}
 
@@ -298,13 +299,14 @@ value:
 | `0x02` | 10^-2 seconds |
 | `0x03` | 10^-3 seconds (milliseconds) |
 | ... | ... |
-| `0x19` | 10^-25 seconds |
-| `0x1A` | minute |
-| `0x1B` | hour |
-| `0x1C` | day |
-| `0x1D` | week |
-| `0x1E` | month |
-| `0x1F` | year |
+| `0x18` | 10^-24 seconds (yoctoseconds) |
+| `0x19` | minute |
+| `0x1A` | hour |
+| `0x1B` | day |
+| `0x1C` | week |
+| `0x1D` | month |
+| `0x1E` | year |
+| `0x1F` | reserved, MUST NOT be used |
 {: title="Time units"}
 
 The units from seconds up to hours have a fixed duration (1 min = 60 s,
