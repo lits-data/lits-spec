@@ -46,6 +46,7 @@ informative:
   RFC8126:
   RFC8428:
   RFC8949:
+  RFC9557:
   GORILLA:
     title: "Gorilla: A Fast, Scalable, In-Memory Time Series Database"
     author:
@@ -364,24 +365,35 @@ current block, the encoder MUST start a new block.
 
 The 7-bit `TimeZone` field specifies whether the timestamps are
 absolute or relative and, for absolute time, the local UTC offset at
-the location where the data was recorded. The field is a signed integer
-in two's complement (range -64 to 63) with the following meaning:
+the location where the data was recorded. It consists of the following
+bit fields (bit numbers refer to byte 1 of the header):
 
-| Value | Meaning |
-|-------|---------|
-| -64 (`0b1000000`) | relative time (counted from the beginning of the measurement) |
-| -63 (`0b1000001`) | absolute time, local time unknown |
-| -62 to 63 | absolute time, UTC offset in steps of 15 minutes |
-{: title="TimeZone values"}
+| Bits | Width | Field | Meaning |
+|------|-------|-------|---------|
+| 7 | 1 | Sign | `0` = positive offset (`+`), `1` = negative offset (`-`) |
+| 6-3 | 4 | Hours | Hours of the UTC offset (0 to 15) |
+| 2-1 | 2 | Quarters | Minutes of the UTC offset in steps of 15 minutes (0 to 3) |
+{: title="TimeZone bit fields"}
 
-The UTC offset in minutes is `TimeZone * 15`, e.g., `0` for UTC, `4` for
-+01:00, `23` for +05:45 or `-20` for -05:00. This covers all offsets in
-use (currently -12:00 to +14:00).
+The UTC offset is `±hh:mm` with the sign given by `Sign`, `hh =
+Hours` and `mm = Quarters * 15`, e.g., `+01:00` (`0b0000100`), `+05:45`
+(`0b0010111`) or `-05:00` (`0b1010100`). This covers all offsets in use
+(currently -12:00 to +14:00).
 
-The value -63 has the same meaning as the offset `-00:00` in
-{{Section 4.3 of RFC3339}}: the timestamps are in UTC, but the local
-offset is unknown. Note that UTC
-(`0`) is a regular offset, meaning that the local time is UTC.
+The following values have a special meaning:
+
+| Value | Offset | Meaning |
+|-------|--------|---------|
+| `0b0000000` | `+00:00` | absolute time, local time is UTC |
+| `0b1000000` | `-00:00` | absolute time, local offset unknown |
+| `0b1111111` | (`-15:45`) | relative time (counted from the beginning of the measurement) |
+{: title="Special TimeZone values"}
+
+The offset `-00:00` has the same meaning as in {{Section 4.3 of RFC3339}}
+(written as `Z` since {{RFC9557}}): the timestamps are in UTC, but the
+local offset is unknown. In contrast, `+00:00` is a regular offset,
+meaning that the local time is UTC. The value with all bits set
+(`-15:45`) is not a valid offset, it indicates relative time.
 
 For units from seconds up to hours, the offset is metadata that allows
 to determine the local time of a sample. For calendar units, the offset
@@ -395,10 +407,38 @@ calendar units, a single block typically spans DST
 changes (e.g., monthly data for a year). In this case, the field
 contains the offset valid at `StartTime` and decoders MAY use it as an
 approximation when converting to UTC. The period indices themselves are
-unaffected, as they are already counted in local time. The exact local
-calendar can be described with the optional time zone name header
-extension ({{ancillary}}), which contains a name of the time zone
-database {{RFC6557}} (e.g., `Europe/Berlin`).
+unaffected, as they are already counted in local time.
+
+### Time Zone Name {#time-zone-name}
+
+The exact local time, including DST changes, can be described with the
+optional time zone name header extension ({{ancillary}}), which
+contains a name of the time zone database {{RFC6557}} (e.g.,
+`Europe/Berlin`). The local time of a sample, and for calendar units
+the boundaries of the periods, are then determined by the rules of the
+named time zone. The combination of `TimeZone` and the time zone name
+corresponds to an offset with time zone suffix as defined in
+{{RFC9557}}:
+
+- With the offset `-00:00` (like `Z[Europe/Berlin]` in {{RFC9557}}),
+  the local offset is only given by the time zone name. As the
+  `TimeZone` field doesn't change at DST changes, blocks with units from
+  seconds up to hours don't need to be split. Encoders SHOULD use
+  `-00:00` if a time zone name is specified.
+- With any other offset (like `+01:00[Europe/Berlin]` in {{RFC9557}}),
+  the offset MUST be the offset of the named time zone at `StartTime`
+  (for units from seconds up to hours, for all samples of the block).
+  This allows decoders without access to the time zone database to
+  determine the local time.
+
+If the offset is not consistent with the time zone name, decoders
+SHOULD use the offset and MAY ignore the time zone name. Decoders
+without access to the time zone database can't determine the local time
+for blocks with `-00:00` and a time zone name, but the absolute
+timestamps (in UTC) are still valid for units from seconds up to hours.
+
+For relative time, the time zone name has no meaning and SHOULD NOT be
+specified.
 
 ## Value Format (ValueFmt) {#value-format}
 
@@ -1258,7 +1298,7 @@ implementation):
 4c 69 54 53     magic bytes "LiTS"
 
 20              Ver = 1, TimeUnit = 0x00 (seconds)
-83              TimeZone = -63 (local time unknown), E = 1
+81              TimeZone = -00:00 (local offset unknown), E = 1
 7f              ValueFmt: integer, base-10 exponent -1
 80 e2 cf aa 06  StartTime = 1700000000 (varint)
 01 0b 74 65 6d 70 65 72 61 74 75 72 65
@@ -1274,7 +1314,7 @@ ff              B t = 2400: value missing
 58 25           C t = 3900: dd = +300 (zig-zag 600), value unchanged
 
 00              end of block
-72 27 c1 98     CRC-32 0x98c12772 of the block (header and data)
+d0 f6 0e 85     CRC-32 0x850ef6d0 of the block (header and data)
 ~~~
 
 The first sample has a relative timestamp of 0, which is equal to the
