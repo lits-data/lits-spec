@@ -535,10 +535,10 @@ The type determines the category of an extension:
 | Type | Category |
 |------|----------|
 | `0x00` | end of extension list |
-| `0x01` - `0x3F` | ancillary |
-| `0x40` - `0x7F` | critical |
-| `0x80` - `0xBF` | application-specific, ancillary |
-| `0xC0` - `0xFF` | application-specific, critical |
+| `0x01` - `0x3F` | critical |
+| `0x40` - `0x7F` | ancillary |
+| `0x80` - `0xBF` | application-specific, critical |
+| `0xC0` - `0xFF` | application-specific, ancillary |
 {: title="Extension type ranges"}
 
 *Critical* extensions may change the encoding or the interpretation of
@@ -548,6 +548,27 @@ metadata only, and decoders MUST skip unknown ancillary extensions using
 the length field. Application-specific types are not defined by this
 specification.
 
+### Critical Extensions {#critical}
+
+The following critical extension types are defined:
+
+| Type | Content |
+|------|---------|
+| `0x01` | number of channels for vectors ({{vectors}}), unsigned varint, at least 2 |
+{: title="Critical extensions"}
+
+All other types up to `0x3F` are reserved.
+
+The value of the extension `0x01` MUST consist of exactly one varint. A
+single channel is specified by omitting the extension, so that each
+block has only one encoding. Decoders MUST reject a block with a channel
+count of 0 or 1 or with additional bytes in the value.
+
+Critical extensions are required to decode the data, so they MUST be
+contained in every block where they apply. This keeps each block
+decodable on its own, e.g., if the blocks are sent as separate messages
+or if the first block of a file is corrupted.
+
 ### Ancillary Extensions {#ancillary}
 
 The following ancillary extension types are defined (all values are
@@ -555,25 +576,25 @@ UTF-8 strings without terminating zero byte):
 
 | Type | Content | Example |
 |------|---------|---------|
-| `0x01` | name of the time series | `BatVoltage` |
-| `0x02` | unit of the values | `V` or `Cel` |
-| `0x03` | device ID | |
-| `0x04` | time zone name | `Europe/Berlin` |
-| `0x05` | channel names for vectors | `x,y,z` |
+| `0x40` | device ID | |
+| `0x41` | name of the time series | `BatVoltage` |
+| `0x42` | channel names for vectors | `x,y,z` |
+| `0x43` | unit of the values | `V` or `Cel` |
+| `0x44` | time zone name ({{time-zone-name}}) | `Europe/Berlin` |
 {: title="Ancillary extensions"}
+
+For vectors ({{vectors}}), the name extension `0x41` contains the name
+of the entire time series (e.g., "Acceleration"). Additionally, the
+channels can optionally be named with the extension `0x42`, which
+contains the names of all channels in the order of the channels,
+separated by commas. Channel names MUST NOT contain commas. If the
+channel names are not specified, the channels are identified by their
+index (starting from 0). The unit applies to all channels.
 
 The unit is an arbitrary string. To simplify the exchange of data with
 other systems, it is RECOMMENDED to use the unit names of the SenML
 units registry {{SENML-UNITS}} (e.g., "V", "A", "Cel", "W" or "kWh")
 where possible.
-
-For vectors ({{vectors}}), the name extension `0x01` contains the name
-of the entire time series (e.g., "Acceleration"). Additionally, the
-channels can optionally be named with the extension `0x05`, which
-contains the names of all channels in the order of the channels,
-separated by commas. Channel names MUST NOT contain commas. If the
-channel names are not specified, the channels are identified by their
-index (starting from 0). The unit applies to all channels.
 
 Ancillary extensions contain metadata of the entire time series. To
 save space, encoders MAY store them only in the first block of a file
@@ -583,27 +604,6 @@ subsequent blocks, so that the metadata can still be recovered if the
 first block is corrupted. If an ancillary extension is contained in
 multiple blocks of the same time series, it MUST have the same value in
 all blocks.
-
-### Critical Extensions {#critical}
-
-The following critical extension types are defined:
-
-| Type | Content |
-|------|---------|
-| `0x40` | number of channels for vectors ({{vectors}}), unsigned varint, at least 2 |
-{: title="Critical extensions"}
-
-All other types up to `0x7F` are reserved.
-
-The value of the extension `0x40` MUST consist of exactly one varint. A
-single channel is specified by omitting the extension, so that each
-block has only one encoding. Decoders MUST reject a block with a channel
-count of 0 or 1 or with additional bytes in the value.
-
-Critical extensions are required to decode the data, so they MUST be
-contained in every block where they apply. This keeps each block
-decodable on its own, e.g., if the blocks are sent as separate messages
-or if the first block of a file is corrupted.
 
 # Sample Encoding {#sample-encoding}
 
@@ -939,7 +939,7 @@ usually change independently of each other, which reduces the
 efficiency of run-length encoding in a vector.
 
 The number of channels `N` is specified with the critical header
-extension `0x40` ({{critical}}). Without this extension, a block
+extension `0x01` ({{critical}}). Without this extension, a block
 contains a single channel (`N = 1`), as described in the previous
 sections. All channels have the same value format and scaling factor.
 
@@ -1231,14 +1231,14 @@ with the following registration procedures {{RFC8126}}:
 | Range | Category | Registration Procedure |
 |-------|----------|------------------------|
 | `0x00` | end of extension list | Not available |
-| `0x01` - `0x3F` | ancillary | Specification Required |
-| `0x40` - `0x7F` | critical | Specification Required |
+| `0x01` - `0x3F` | critical | Specification Required |
+| `0x40` - `0x7F` | ancillary | Specification Required |
 | `0x80` - `0xFF` | application-specific | Private Use |
 {: title="Registration procedures for header extension types"}
 
-Each entry contains the type, its category (ancillary or critical), a
+Each entry contains the type, its category (critical or ancillary), a
 description of the value and a reference. The initial contents are the
-extensions defined in {{ancillary}} and {{critical}}.
+extensions defined in {{critical}} and {{ancillary}}.
 
 # Implementation Status
 
@@ -1301,8 +1301,8 @@ implementation):
 81              TimeZone = -00:00 (local offset unknown), E = 1
 7f              ValueFmt: integer, base-10 exponent -1
 80 e2 cf aa 06  StartTime = 1700000000 (varint)
-01 0b 74 65 6d 70 65 72 61 74 75 72 65
-                extension 0x01 (name), 11 bytes: "temperature"
+41 0b 74 65 6d 70 65 72 61 74 75 72 65
+                extension 0x41 (name), 11 bytes: "temperature"
 00              end of extension list
 
 ae 0e           B t = 0:    value 231 (delta +231, zig-zag 462)
@@ -1314,7 +1314,7 @@ ff              B t = 2400: value missing
 58 25           C t = 3900: dd = +300 (zig-zag 600), value unchanged
 
 00              end of block
-d0 f6 0e 85     CRC-32 0x850ef6d0 of the block (header and data)
+65 0c d2 a3     CRC-32 0xa3d20c65 of the block (header and data)
 ~~~
 
 The first sample has a relative timestamp of 0, which is equal to the
