@@ -185,22 +185,28 @@ its own header describing the data format, followed by the encoded
 samples:
 
 ~~~
-File    = "LiTS" [Block 0x00 CRC-32] [Block 0x00 CRC-32] ...
-Message = Block
+Data    = Checked / Plain
+Checked = "LiTS" [Block 0x00 CRC-32] [Block 0x00 CRC-32] ...
+Plain   = Block [0x00 Block] ... [0x00]
 Block   = Header Token Token ...
 Header  = 3 fixed bytes, StartTime (varint), [header extensions]
 Token   = one of the token types A to D, identified by a tag
 ~~~
 
-A complete annotated file is shown in {{example}}.
+A sequence of blocks is stored or transmitted in one of two framings
+({{framing}}): *Checked* data starts with magic bytes and contains a
+checksum after each block, as used for files. *Plain* data contains only
+the blocks, separated by a zero byte, as used for network messages with
+small payloads. A complete annotated file is shown in {{example}}.
 
 Note: The block size can be chosen during compression of the data
 depending on available memory, latency and reliability requirements. A
 block size of around 1 KiB seems feasible for many use cases. Larger
 block sizes increase the overall compression, whereas smaller block
 size allows to recover more data from corrupted files. If LiTS data is
-directly sent over a network connection, one block should ideally fit
-into one message (e.g., a single CoAP packet {{RFC7252}}). For live data
+directly sent over a network connection, each message has to contain
+complete blocks, so a block should ideally fit into one message (e.g., a
+single CoAP packet {{RFC7252}}). For live data
 with slow sampling rate it may be preferable to use smaller block sizes
 so that it does not take too long to fill up and send out one block of
 data.
@@ -283,10 +289,16 @@ timestamp of the block and optional header extensions:
 The version of this specification is 1 (encoded as `0b001`). Decoders
 MUST reject a block with a different version.
 
-The version 0 is reserved and will not be used. Together with the unused
-`TimeUnit` code `0x1F` ({{time-unit}}), the first byte of a block is
-never `0x00` or `0xFF`, so that zero-initialized memory or erased flash
-can't be mistaken for a block.
+The versions 0 and 2 are reserved and will not be used:
+
+- Together with the unused `TimeUnit` code `0x1F` ({{time-unit}}),
+  version 0 ensures that the first byte of a block is never `0x00` or
+  `0xFF`, so that zero-initialized memory or erased flash can't be
+  mistaken for a block.
+- With version 2, the first byte of a block would be in the range `0x40`
+  to `0x5F`, which includes the first byte of the magic bytes "LiTS"
+  (`0x4C`, see {{framing}}). As version 2 is not used, the magic bytes
+  can be distinguished from a block by the first byte.
 
 ## Time Unit (TimeUnit) {#time-unit}
 
@@ -1014,30 +1026,42 @@ don't overlap.
 
 # Framing {#framing}
 
+A sequence of one or more blocks of the same time series is stored or
+transmitted in one of two framings:
+
+- *Checked* framing ({{files}}) starts with the magic bytes "LiTS" and
+  contains a checksum after each block. It is used for files and
+  whenever the data is stored or forwarded, so that corrupted blocks can
+  be detected and skipped.
+- *Plain* framing ({{network}}) contains only the blocks, without magic
+  bytes and checksums. It is used for network messages where the
+  integrity of the payload is ensured by the network protocol and the
+  overhead of the checksums matters (e.g., LoRaWAN or CoAP).
+
+Both framings use the same media type ({{media-type}}). A reader
+distinguishes them by the first byte: `0x4C` (the first magic byte) can't
+be the first byte of a block, as the version 2 is reserved
+({{version}}).
+
 ## End of Block {#end-of-block}
 
-The end of the data of a block is determined by the medium:
+The data of a block is terminated by a byte `0x00` at the position
+where the next token would start. The byte `0x00` may occur within a
+token (e.g., in the bytes of a float, a string or a packed group). It
+only marks the end of the block at the start of a token, where it can't
+occur otherwise.
 
-- In files, the data is terminated by a byte `0x00` at the position
-  where the next token would start, followed by a checksum (see
-  {{files}}).
-- If sent over a network, the data ends with the end of the message
-  payload (see {{network}}).
-
-The byte `0x00` may occur within a token (e.g., in the bytes of a float,
-a string or a packed group). It only marks the end of the block at the
-start of a token, where it can't occur otherwise.
+In plain framing, the end of the last block may also be given by the end
+of the data (see {{network}}).
 
 Decoders MUST reject a block which ends within the header or within a
 token (except for incomplete blocks in files, see {{incomplete}}).
 
-## Storage in Files {#files}
+## Checked Framing (Files) {#files}
 
-The file name SHOULD end with `.lits` and contain the name of the time
-series, e.g., `node-id/BatVoltage_V.lits`.
-
-A file contains the magic bytes "LiTS" (`4c 69 54 53`), followed by one
-or more blocks of the same time series:
+Checked data starts with the magic bytes "LiTS" (`4c 69 54 53`),
+followed by one or more blocks, each terminated by the byte `0x00` and a
+checksum:
 
 ~~~
 "LiTS" [header | data | 0x00 | CRC] [header | data | 0x00 | CRC] ...
@@ -1046,6 +1070,9 @@ or more blocks of the same time series:
 The CRC is a CRC-32 checksum (the 32-bit frame check sequence of
 {{ISO3309}}, as used in Ethernet, ZIP and PNG) of the block header and
 data without the ending zero byte, stored in little-endian byte order.
+
+Files MUST use checked framing. The file name SHOULD end with `.lits` and
+contain the name of the time series, e.g., `node-id/BatVoltage_V.lits`.
 
 ### Reading a File
 
@@ -1097,17 +1124,32 @@ followed by erased bytes (`0xFF`). As `0xFF` is a valid token (missing
 value), readers SHOULD ignore trailing `0xFF` bytes of an incomplete
 block before decoding it.
 
-## Transmission over Networks {#network}
+## Plain Framing (Messages) {#network}
 
-If LiTS data is sent over a network (e.g., as CoAP payload), each
-message contains exactly one complete block. The data of the block ends
-with the end of the payload, so neither the `0x00` byte nor the CRC are
-added. The integrity of the data is ensured by the network protocol. As
-the end of the block is given by the payload, a byte `0x00` at the
-start of a token is invalid and decoders MUST reject the block.
+Plain data contains one or more complete blocks without magic bytes and
+checksums. Consecutive blocks are separated by the end-of-block byte
+`0x00`. The last block ends with the end of the data, optionally
+followed by a `0x00` byte:
 
-The magic bytes are not used, as the payload format is determined by
-the protocol (e.g., the CoAP Content-Format).
+~~~
+[header | data] 0x00 [header | data] 0x00 ... [header | data] [0x00]
+~~~
+
+A message containing a single block therefore consists of the block only,
+without any framing overhead. As the first byte of a block is never
+`0x00`, decoders MUST reject plain data which is empty or in which an
+end-of-block byte is followed by another `0x00` byte.
+
+Plain framing has no protection against corruption. It MUST only be used
+if the integrity of the data is ensured by other means, e.g., by the
+message integrity code of LoRaWAN, the checksums of the transport
+protocol or by DTLS or OSCORE for CoAP. Readers can't recover any blocks
+after a corrupted one. If plain data is stored for later processing, it
+SHOULD be converted to checked framing.
+
+Senders choose the framing per message. A device may, for example, send
+blocks from its flash memory in checked framing as they are stored, or
+send live data in plain framing to minimize the payload size.
 
 # Security Considerations
 
@@ -1152,19 +1194,12 @@ networks.
 This section is a proposal for the registrations needed by this
 document and will be refined in future versions of this draft.
 
-## Media Types
+## Media Type {#media-type}
 
-IANA is requested to register the following media types in the
-"Media Types" registry {{RFC6838}}:
-
-- `application/lits` for LiTS files ({{files}}), starting with the magic
-  bytes and with checksums after each block
-- `application/lits-block` for a single block without magic bytes and
-  checksum, as used in network messages ({{network}})
-
-Template for `application/lits` (the template for
-`application/lits-block` is identical, except for the magic number and
-file extension, which are not applicable):
+IANA is requested to register the media type `application/lits` in the
+"Media Types" registry {{RFC6838}}. The content is a sequence of blocks
+in checked framing ({{files}}) or plain framing ({{network}}), which
+are distinguished by the first byte.
 
 Type name:
 : application
@@ -1198,7 +1233,8 @@ Fragment identifier considerations:
 : N/A
 
 Additional information:
-: Magic number(s): `4C 69 54 53` (ASCII "LiTS")
+: Magic number(s): `4C 69 54 53` (ASCII "LiTS"), only present in checked
+  framing
 : File extension(s): .lits
 
 Person and email address to contact for further information:
@@ -1219,7 +1255,7 @@ Change controller:
 ## CoAP Content-Formats
 
 IANA is requested to assign a CoAP Content-Format ID for the media type
-`application/lits-block` in the "CoAP Content-Formats" registry
+`application/lits` in the "CoAP Content-Formats" registry
 {{RFC7252}}, with an empty content coding and a reference to this
 document. The value TBD1 is to be assigned.
 
