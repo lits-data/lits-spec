@@ -1,7 +1,9 @@
 # Builds the Internet-Draft version of the specification (text and HTML)
+# and publishes it to GitHub Pages for changes on main
 name: Internet-Draft
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - "draft/**"
@@ -34,3 +36,34 @@ jobs:
           path: |
             build/draft/*.txt
             build/draft/*.html
+
+      # site for GitHub Pages: the HTML version as index page, plus the text version
+      - name: Prepare Pages site
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p build/site
+          cp build/draft/draft-jaeger-lits.html build/site/index.html
+          cp build/draft/draft-jaeger-lits.txt build/site/
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: build/site
+
+  # publishes the draft built from main to GitHub Pages
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

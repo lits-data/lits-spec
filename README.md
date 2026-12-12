@@ -32,7 +32,7 @@ The Internet-Draft is written in Markdown for [kramdown-rfc](https://github.com/
 
 The Makefile installs both tools into `build/draft/` on first use (the gems with Bundler, xml2rfc in a Python venv), with the versions pinned in `draft/Gemfile.lock` and `draft/requirements.txt`. The output is written to `build/draft/draft-jaeger-lits.txt` and `.html`. The references are downloaded from the IETF bibliography server during the build, so network access is needed.
 
-The GitHub workflow `.github/workflows/draft.yml` builds the draft on every change in `draft/` and provides the output as artifact.
+The GitHub workflow `.github/workflows/draft.yml` builds the draft on every change in `draft/` and provides the output as artifact. Changes on `main` are also published to GitHub Pages (HTML version as index page, text version as `draft-jaeger-lits.txt`).
 
 ## License
 
