@@ -215,9 +215,11 @@ data.
 
 ## Varint {#varint}
 
-Unsigned integers of variable size are stored as varints as in Protocol
-Buffers {{PROTOBUF}}: each byte contains 7 bits of the integer, least
-significant group first, and bit 7 (`C`) is set if another byte follows.
+Unsigned integers of variable size are stored as varints: each byte
+contains 7 bits of the integer, least significant group first, and bit 7
+(`C`) is set if another byte follows. The byte layout is the same as for
+unsigned LEB128 and Protocol Buffers varints {{PROTOBUF}}, but unlike
+in Protocol Buffers, the encoding MUST be minimal (see below).
 
 In tokens ({{tokens}}), a varint can also start in the first byte after
 the tag. The first byte then contains only the bits below the tag, the
@@ -252,10 +254,10 @@ and the CRC) are stored in little-endian order (least significant byte
 first), independent of the byte order of the machine.
 
 Note: Little-endian is used instead of the big-endian "network byte
-order" for consistency with the rest of the format, which always stores
-the least significant part first (varints and packed groups).
-Additionally, most microcontrollers and computers are little-endian, so
-the values can be copied from memory without conversion.
+order" for consistency: LiTS always stores the least significant part
+first, also for varints ({{varint}}) and for the bits of packed groups
+({{packed}}). It also matches the native byte order of almost all
+current microcontrollers and processors.
 
 # Block Header {#header}
 
